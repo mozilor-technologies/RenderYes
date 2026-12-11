@@ -17,6 +17,7 @@
  * conversation that is still running is refused rather than queued: the
  * browser waits for the first to finish.
  */
+import type { ViewHttpCorsOptions } from "@renderyes/server";
 import { encodeAgentEvent, type AgentCard, type AgentEvent } from "./events.js";
 import { prepareTools, runTurn, type AgentTool, type TurnInput } from "./loop.js";
 import { Limits, type LimitsConfig } from "./limits.js";
@@ -95,6 +96,11 @@ export interface AgentConfig<Session> {
    * the daily model spend (off until set). See `LimitsConfig`.
    */
   limits?: LimitsConfig<Session>;
+  /**
+   * For a page on another origin: the exact origins allowed to make
+   * credentialed requests, as in RenderYes's server. Off unless supplied.
+   */
+  cors?: ViewHttpCorsOptions;
 }
 
 export interface AdminAccess {
@@ -120,6 +126,16 @@ export interface Agent<Session = unknown> {
    * called. Actions no step gates are always allowed.
    */
   missionAllows(input: { session: Session; actionId: string }): Promise<boolean>;
+  /**
+   * Gives a visitor's conversations to their account when they sign in, so
+   * the thread and the mission carry on. Host code only, never a route: only
+   * the host knows both sessions are one person. Refused while a turn of the
+   * visitor's is running.
+   */
+  handOver(input: {
+    from: Session;
+    to: Session;
+  }): Promise<{ ok: true; moved: number } | { ok: false; reason: "busy" | "invalid" }>;
 }
 
 export interface WakeInput<Session> {
@@ -174,7 +190,8 @@ export function createAgent<Session>(config: AgentConfig<Session>): Agent<Sessio
   const basePath = (config.basePath ?? "/api/agent").replace(/\/+$/, "");
   // shortcut: per-process lock and listeners; with several server processes,
   // use a shared lock and a shared channel (Redis, Postgres LISTEN).
-  const running = new Set<string>();
+  /** Running turns: conversation id to owner. */
+  const running = new Map<string, string>();
   const listeners = new Map<string, Set<(event: AgentEvent) => void>>();
 
   const broadcast = (conversationId: string, event: AgentEvent) => {
@@ -347,6 +364,12 @@ export function createAgent<Session>(config: AgentConfig<Session>): Agent<Sessio
   }
 
   async function turn(request: Request): Promise<Response> {
+    // A CSRF control: another site's form can post text/plain without a
+    // preflight, so only JSON gets the origin allowlist's protection.
+    const contentType = request.headers.get("content-type") ?? "";
+    if (!contentType.toLowerCase().includes("application/json")) {
+      return json(415, { ok: false, error: "Send the message as JSON." });
+    }
     const who = await admitted(request);
     if (who instanceof Response) return who;
 
@@ -387,7 +410,7 @@ export function createAgent<Session>(config: AgentConfig<Session>): Agent<Sessio
     if (running.has(conversation.id)) {
       return json(409, { ok: false, error: "Wait for the current reply to finish." });
     }
-    running.add(conversation.id);
+    running.set(conversation.id, conversation.owner);
 
     const encoder = new TextEncoder();
     let open = true;
@@ -577,7 +600,7 @@ export function createAgent<Session>(config: AgentConfig<Session>): Agent<Sessio
     const found = await store.load(input.conversationId, input.owner);
     if (!found) return refuse("not-found");
     if (running.has(found.id)) return refuse("busy");
-    running.add(found.id);
+    running.set(found.id, found.owner);
     const request =
       input.request ??
       new Request(`http://agent.invalid${basePath}/wake`, { method: "POST" });
@@ -606,40 +629,78 @@ export function createAgent<Session>(config: AgentConfig<Session>): Agent<Sessio
     return actionAllowed(mission, latest.mission, facts, input.actionId);
   }
 
+  async function handOver(input: { from: Session; to: Session }) {
+    const from = config.conversationKey(input.from);
+    const to = config.conversationKey(input.to);
+    if (!from || !to) return { ok: false as const, reason: "invalid" as const };
+    if (from === to) return { ok: true as const, moved: 0 };
+    // shortcut: a turn starting between this check and the move fails to save;
+    // per-process, like the lock itself.
+    if ([...running.values()].includes(from)) {
+      return { ok: false as const, reason: "busy" as const };
+    }
+    return { ok: true as const, moved: await store.transfer(from, to) };
+  }
+
   return {
     mode: config.mode,
     wake,
     missionAllows,
+    handOver,
     async handle(request) {
-      const url = new URL(request.url);
-      const path = url.pathname.replace(/\/+$/, "");
-      try {
-        if (path === `${basePath}/turn`) {
-          return request.method === "POST"
-            ? await turn(request)
-            : methodNotAllowed("POST");
+      const origin = request.headers.get("origin");
+      // Only an allowed origin gets headers; any other is refused by the browser.
+      const allowed = Boolean(origin && config.cors?.allowedOrigins.includes(origin));
+      if (request.method === "OPTIONS") {
+        if (!config.cors) return new Response(null, { status: 405 });
+        const headers = new Headers();
+        if (allowed) {
+          headers.set("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
+          headers.set("Access-Control-Allow-Headers", "content-type, authorization");
+          headers.set("Access-Control-Max-Age", "600");
         }
-        const adminBase = `${basePath}/admin/conversations`;
-        if (path === adminBase || path.startsWith(`${adminBase}/`)) {
-          return await admin(request, url, path.slice(adminBase.length));
+        return withCors(new Response(null, { status: 204, headers }));
+      }
+      return withCors(await route(request));
+
+      function withCors(response: Response): Response {
+        if (config.cors) response.headers.append("Vary", "Origin");
+        if (allowed) {
+          response.headers.set("Access-Control-Allow-Origin", origin!);
+          response.headers.set("Access-Control-Allow-Credentials", "true");
         }
-        if (path === `${basePath}/listen`) {
-          return request.method === "GET"
-            ? await listen(request, url)
-            : methodNotAllowed("GET");
-        }
-        if (path === `${basePath}/conversation`) {
-          return request.method === "GET"
-            ? await conversation(request, url)
-            : methodNotAllowed("GET");
-        }
-        return json(404, { ok: false, error: "Not found." });
-      } catch (error) {
-        config.onError?.(error, request);
-        return json(500, { ok: false, error: "Something went wrong on our side." });
+        return response;
       }
     },
   };
+
+  async function route(request: Request): Promise<Response> {
+    const url = new URL(request.url);
+    const path = url.pathname.replace(/\/+$/, "");
+    try {
+      if (path === `${basePath}/turn`) {
+        return request.method === "POST" ? await turn(request) : methodNotAllowed("POST");
+      }
+      const adminBase = `${basePath}/admin/conversations`;
+      if (path === adminBase || path.startsWith(`${adminBase}/`)) {
+        return await admin(request, url, path.slice(adminBase.length));
+      }
+      if (path === `${basePath}/listen`) {
+        return request.method === "GET"
+          ? await listen(request, url)
+          : methodNotAllowed("GET");
+      }
+      if (path === `${basePath}/conversation`) {
+        return request.method === "GET"
+          ? await conversation(request, url)
+          : methodNotAllowed("GET");
+      }
+      return json(404, { ok: false, error: "Not found." });
+    } catch (error) {
+      config.onError?.(error, request);
+      return json(500, { ok: false, error: "Something went wrong on our side." });
+    }
+  }
 }
 
 export function visibleThread(messages: AgentMessage[]): ThreadItem[] {

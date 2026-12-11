@@ -63,6 +63,8 @@ export interface ConversationStore {
   get(id: string): Promise<Conversation | undefined>;
   /** Retention: removes conversations with no activity since `time`. Returns how many. */
   deleteBefore(time: number): Promise<number>;
+  /** Gives every conversation of one owner to another, at sign-in. Returns how many. */
+  transfer(from: string, to: string): Promise<number>;
 }
 
 /**
@@ -167,6 +169,16 @@ export function createMemoryConversationStore(
         }
       }
       return removed;
+    },
+    async transfer(from, to) {
+      let moved = 0;
+      for (const held of conversations.values()) {
+        if (held.owner === from) {
+          held.owner = to;
+          moved++;
+        }
+      }
+      return moved;
     },
   };
 }

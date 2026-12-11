@@ -40,7 +40,11 @@ function setup({ rounds, limits, tools = [] }) {
 const post = (user = "ana", ip) =>
   new Request("http://host/api/agent/turn", {
     method: "POST",
-    headers: { "x-user": user, ...(ip ? { "x-ip": ip } : {}) },
+    headers: {
+      "content-type": "application/json",
+      "x-user": user,
+      ...(ip ? { "x-ip": ip } : {}),
+    },
     body: JSON.stringify({ text: "hi" }),
   });
 

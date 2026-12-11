@@ -55,7 +55,7 @@ function setup({ rounds, tools = [lookup, boom], ...options }) {
 const post = (body, user = "ana") =>
   new Request("http://host/api/agent/turn", {
     method: "POST",
-    headers: { "x-user": user },
+    headers: { "content-type": "application/json", "x-user": user },
     body: JSON.stringify(body),
   });
 

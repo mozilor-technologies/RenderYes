@@ -89,6 +89,7 @@ async function turn(agent, body) {
   const response = await agent.handle(
     new Request("http://host/api/agent/turn", {
       method: "POST",
+      headers: { "content-type": "application/json" },
       body: JSON.stringify(body),
     }),
   );

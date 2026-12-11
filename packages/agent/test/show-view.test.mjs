@@ -301,6 +301,7 @@ test("end to end: a message becomes a real RenderYes view in the agent's stream"
     const response = await agent.handle(
       new Request("http://host/api/agent/turn", {
         method: "POST",
+        headers: { "content-type": "application/json" },
         body: JSON.stringify({ text: "how is support doing?" }),
       }),
     );

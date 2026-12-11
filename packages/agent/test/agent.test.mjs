@@ -387,3 +387,117 @@ test("cards never reach the model runner", async () => {
     assert.equal(JSON.stringify(seen.messages).includes("private-row"), false);
   }
 });
+
+test("at sign-in the visitor's conversations move to the account", async () => {
+  let release;
+  const gate = new Promise((resolve) => (release = resolve));
+  const wait = {
+    name: "wait",
+    description: "Waits.",
+    inputSchema: { type: "object" },
+    run: async () => {
+      await gate;
+      return { result: "done" };
+    },
+  };
+  const { agent } = setup({
+    tools: [wait],
+    rounds: [
+      [text("Hi.")],
+      [call("w", "wait", {})],
+      [text("Back.")],
+      [text("Still here.")],
+    ],
+  });
+  const read = (user, id) =>
+    agent.handle(
+      new Request(`http://host/api/agent/conversation?id=${id}`, {
+        headers: { "x-user": user },
+      }),
+    );
+  const first = await events(await agent.handle(post({ text: "hello" }, "visitor-1")));
+  const conversationId = first[0].conversationId;
+
+  // Refused while a turn of the visitor's is running.
+  const running = await agent.handle(post({ text: "go", conversationId }, "visitor-1"));
+  const reader = running.body.getReader();
+  await reader.read();
+  const busy = await agent.handOver({ from: { user: "visitor-1" }, to: { user: "ana" } });
+  assert.deepEqual(busy, { ok: false, reason: "busy" });
+  release();
+  while (!(await reader.read()).done);
+
+  const moved = await agent.handOver({
+    from: { user: "visitor-1" },
+    to: { user: "ana" },
+  });
+  assert.deepEqual(moved, { ok: true, moved: 1 });
+  assert.equal((await read("visitor-1", conversationId)).status, 404);
+  await events(await agent.handle(post({ text: "it's me", conversationId }, "ana")));
+  const thread = await (await read("ana", conversationId)).json();
+  assert.equal(thread.items.at(0).text, "hello");
+  assert.equal(thread.items.at(-1).text, "Still here.");
+
+  assert.deepEqual(await agent.handOver({ from: { user: "" }, to: { user: "ana" } }), {
+    ok: false,
+    reason: "invalid",
+  });
+});
+
+test("a page on another origin: allowed origins only, and only JSON is accepted", async () => {
+  const { agent } = setup({
+    rounds: [[text("Hi.")]],
+    cors: { allowedOrigins: ["https://app.example"] },
+  });
+  const preflight = (origin) =>
+    agent.handle(
+      new Request("http://host/api/agent/turn", {
+        method: "OPTIONS",
+        headers: { origin },
+      }),
+    );
+
+  const ok = await preflight("https://app.example");
+  assert.equal(ok.status, 204);
+  assert.equal(ok.headers.get("access-control-allow-origin"), "https://app.example");
+  assert.equal(ok.headers.get("access-control-allow-credentials"), "true");
+  assert.match(ok.headers.get("access-control-allow-headers"), /content-type/);
+  const other = await preflight("https://evil.example");
+  assert.equal(other.headers.get("access-control-allow-origin"), null);
+  assert.equal(other.headers.get("access-control-allow-methods"), null);
+
+  const allowed = await agent.handle(
+    new Request("http://host/api/agent/turn", {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        "x-user": "ana",
+        origin: "https://app.example",
+      },
+      body: JSON.stringify({ text: "hi" }),
+    }),
+  );
+  assert.equal(allowed.headers.get("access-control-allow-origin"), "https://app.example");
+  assert.match(allowed.headers.get("vary"), /Origin/);
+  await events(allowed);
+
+  // A form post from another site needs no preflight, so it is refused by type.
+  const form = await agent.handle(
+    new Request("http://host/api/agent/turn", {
+      method: "POST",
+      headers: {
+        "content-type": "text/plain",
+        "x-user": "ana",
+        origin: "https://evil.example",
+      },
+      body: JSON.stringify({ text: "hi" }),
+    }),
+  );
+  assert.equal(form.status, 415);
+
+  const { agent: sameOrigin } = setup({ rounds: [] });
+  const off = await sameOrigin.handle(
+    new Request("http://host/api/agent/turn", { method: "OPTIONS" }),
+  );
+  assert.equal(off.status, 405);
+});

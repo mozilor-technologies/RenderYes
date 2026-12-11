@@ -81,8 +81,8 @@ export function toModelMessages(messages: AgentMessage[]): ModelMessage[] {
       // The page goes in the person's own message, never the instructions:
       // it comes from the browser, so it gets no more authority than they have.
       const content = message.page
-        ? `${message.text}\n\n(Current page: ${message.page})`
-        : message.text;
+        ? `${unforged(message.text)}\n\n(Current page: ${unforged(message.page)})`
+        : unforged(message.text);
       out.push({ role: "user", content });
     } else if (message.role === "event") {
       // From the host's own code, not the person, but sent as an ordinary
@@ -90,7 +90,7 @@ export function toModelMessages(messages: AgentMessage[]): ModelMessage[] {
       const data = message.data === undefined ? "" : ` ${JSON.stringify(message.data)}`;
       out.push({
         role: "user",
-        content: `(Update from the system: ${message.type}${data})`,
+        content: `${EVENT_MARK} ${message.type}${data})`,
       });
     } else if (message.role === "assistant") {
       const content = [
@@ -117,3 +117,8 @@ export function toModelMessages(messages: AgentMessage[]): ModelMessage[] {
   }
   return out;
 }
+
+const EVENT_MARK = "(Update from the system:";
+/** The person's own text, unable to pass for an update from the host's code. */
+const unforged = (text: string) =>
+  text.replace(/\(\s*update\s+from\s+the\s+system\s*:/gi, "(Message from the person:");

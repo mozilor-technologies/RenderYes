@@ -365,7 +365,7 @@ export class MissionTurn<Session> {
       case "ask": {
         const field = args.field as string;
         const properties = (this.prepared.config.state.schema.properties ?? {}) as object;
-        if (!(field in properties)) {
+        if (!Object.hasOwn(properties, field)) {
           return { ok: false, output: { error: `There is no field named "${field}".` } };
         }
         if (args.expect === "choice" && !Array.isArray(args.options)) {
@@ -461,6 +461,10 @@ export class MissionTurn<Session> {
   /** Applies a change if it passes the schema and the host's check; returns the problems. */
   private change(changes: MissionState): string[] {
     const next: MissionState = { ...this.record.state };
+    // Assigning `__proto__` would swap the state's prototype and make fields
+    // appear that no check saw.
+    if (Object.hasOwn(changes, "__proto__"))
+      return ["There is no field named __proto__."];
     for (const [key, value] of Object.entries(changes)) {
       if (value === null) delete next[key];
       else next[key] = value;

@@ -70,6 +70,15 @@ export interface TurnSettings<Session> {
   historyTurns: number;
   turnTimeoutMs: number;
   reportError: (error: unknown) => void;
+  /** The daily spend cap: checked before every model call, charged after. */
+  spend?: {
+    allowed(): Promise<boolean>;
+    charge(call: {
+      inputTokens: number;
+      outputTokens: number;
+      modelId?: string;
+    }): Promise<void>;
+  };
 }
 
 /** What started a turn: the visitor's message, or an event from the host's code. */
@@ -95,6 +104,8 @@ export const ROUND_CAP_REPLY =
   "I couldn't finish that. Could you ask in a different way?";
 const MODEL_FAILED = "Something went wrong on our side. Please try again.";
 const TIMED_OUT = "That took too long. Please try again.";
+const LIMIT_REACHED =
+  "The assistant has reached its limit for today. Please try again tomorrow.";
 
 const TOOL_NAME = /^[A-Za-z0-9_-]{1,64}$/;
 const ajv = new Ajv2020({ allErrors: true, strict: false });
@@ -210,6 +221,15 @@ export async function runTurn<Session>(
         record.outputTokens += usage.outputTokens;
       };
 
+      if (settings.spend && !(await settings.spend.allowed())) {
+        record.outcome = "limit";
+        send({ type: "RUN_ERROR", kind: "limit", reason: LIMIT_REACHED });
+        return;
+      }
+      const charge = () =>
+        settings.spend?.charge({ ...usage, ...(modelId ? { modelId } : {}) }) ??
+        Promise.resolve();
+
       try {
         for await (const part of model.run({
           instructions: mission
@@ -231,8 +251,10 @@ export async function runTurn<Session>(
           }
         }
         recordModelCall(true);
+        await charge();
       } catch (error) {
         recordModelCall(false);
+        await charge();
         record.outcome = timedOut ? "timeout" : "model-error";
         if (!timedOut) record.error = errorDetail(error);
         if (text) {

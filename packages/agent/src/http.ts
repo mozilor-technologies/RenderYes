@@ -19,6 +19,7 @@
  */
 import { encodeAgentEvent, type AgentCard, type AgentEvent } from "./events.js";
 import { prepareTools, runTurn, type AgentTool, type TurnInput } from "./loop.js";
+import { Limits, type LimitsConfig } from "./limits.js";
 import {
   actionAllowed,
   computeProgress,
@@ -89,6 +90,11 @@ export interface AgentConfig<Session> {
    * itself on record. If it throws, the read is refused.
    */
   onAdminAccess?: (access: AdminAccess) => void | Promise<void>;
+  /**
+   * How often one person may send a message (on by default: 20 a minute) and
+   * the daily model spend (off until set). See `LimitsConfig`.
+   */
+  limits?: LimitsConfig<Session>;
 }
 
 export interface AdminAccess {
@@ -159,6 +165,12 @@ export function createAgent<Session>(config: AgentConfig<Session>): Agent<Sessio
   const store = config.store ?? createMemoryConversationStore();
   const prepared = prepareTools(config.tools ?? []);
   const mission = config.mission ? prepareMission(config.mission) : undefined;
+  const limits = new Limits(config.limits);
+  const spend = {
+    allowed: () => limits.spendAllowed(),
+    charge: (call: { inputTokens: number; outputTokens: number; modelId?: string }) =>
+      limits.chargeSpend(call),
+  };
   const basePath = (config.basePath ?? "/api/agent").replace(/\/+$/, "");
   // shortcut: per-process lock and listeners; with several server processes,
   // use a shared lock and a shared channel (Redis, Postgres LISTEN).
@@ -250,6 +262,7 @@ export function createAgent<Session>(config: AgentConfig<Session>): Agent<Sessio
           historyTurns: config.historyTurns ?? 20,
           turnTimeoutMs: config.turnTimeoutMs ?? 60_000,
           reportError,
+          spend,
         },
         prepared,
         {
@@ -309,8 +322,32 @@ export function createAgent<Session>(config: AgentConfig<Session>): Agent<Sessio
     return { session, key };
   }
 
-  async function turn(request: Request): Promise<Response> {
+  /** The session and owner, after the request limit. */
+  async function admitted(
+    request: Request,
+  ): Promise<{ session: Session; key: string } | Response> {
     const who = await owner(request);
+    if (who instanceof Response) return who;
+    // Counted before anything else is read, so a flood of bad requests is limited too.
+    const retryAfter = await limits.takeRequest(who.session, request, who.key);
+    if (retryAfter === undefined) return who;
+    return new Response(
+      JSON.stringify({
+        ok: false,
+        error: `Too many messages. Please try again in ${retryAfter} seconds.`,
+      }),
+      {
+        status: 429,
+        headers: {
+          "content-type": "application/json; charset=utf-8",
+          "retry-after": String(retryAfter),
+        },
+      },
+    );
+  }
+
+  async function turn(request: Request): Promise<Response> {
+    const who = await admitted(request);
     if (who instanceof Response) return who;
 
     const raw = await readCapped(request, MAX_BODY_BYTES);
@@ -479,7 +516,8 @@ export function createAgent<Session>(config: AgentConfig<Session>): Agent<Sessio
   }
 
   async function listen(request: Request, url: URL): Promise<Response> {
-    const who = await owner(request);
+    // Limited like a message: each stream stays open, so they must not pile up.
+    const who = await admitted(request);
     if (who instanceof Response) return who;
     const id = url.searchParams.get("id");
     if (!isConversationId(id))

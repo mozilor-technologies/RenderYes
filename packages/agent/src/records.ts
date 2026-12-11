@@ -11,6 +11,7 @@ export const TURN_OUTCOMES = [
   "round-cap",
   "model-error",
   "timeout",
+  "limit",
   "failed",
 ] as const;
 export type TurnOutcome = (typeof TURN_OUTCOMES)[number];

@@ -26,7 +26,7 @@ export const AGENT_EVENT_TYPES = [
 export type AgentEventType = (typeof AGENT_EVENT_TYPES)[number];
 
 /** Why a turn ended early. `reason` is always safe to show a visitor. */
-export const AGENT_ERROR_KINDS = ["model", "timeout", "failed"] as const;
+export const AGENT_ERROR_KINDS = ["model", "timeout", "limit", "failed"] as const;
 export type AgentErrorKind = (typeof AGENT_ERROR_KINDS)[number];
 
 /** Something to draw in the thread, produced by a tool. */

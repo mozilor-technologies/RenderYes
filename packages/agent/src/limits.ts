@@ -65,7 +65,7 @@ export interface LimitStore {
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
-/** shortcut: per-process counts; with several server processes, back this with a shared store. */
+/** Per-process counts. With several server processes, use `createPostgresLimitStore`. */
 export function createMemoryLimitStore(options: { now?: () => number } = {}): LimitStore {
   const now = options.now ?? Date.now;
   const counts = new Map<string, { total: number; expires: number }>();

@@ -70,6 +70,8 @@ export default tseslint.config(
   {
     files: ["**/test/**/*.mjs", "**/*.test.mjs"],
     ...tseslint.configs.disableTypeChecked,
-    rules: {},
+    // Nothing imports a test, so it cannot be part of a cycle, and walking a
+    // test's dependencies parses whole bundled libraries (PGlite overflows).
+    rules: { "import-x/no-cycle": "off" },
   },
 );

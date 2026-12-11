@@ -69,7 +69,7 @@ export interface ConversationStore {
 
 /**
  * Per-process and lost on restart: for development and tests.
- * shortcut: no persistence; a Postgres store comes with the Coco integration.
+ * For production use `createPostgresConversationStore`.
  */
 export function createMemoryConversationStore(
   options: { maxConversations?: number; now?: () => number } = {},

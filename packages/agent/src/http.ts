@@ -18,6 +18,12 @@
  * browser waits for the first to finish.
  */
 import type { ViewHttpCorsOptions } from "@renderyes/server";
+import {
+  createMemoryEventChannel,
+  createMemoryTurnLock,
+  type EventChannel,
+  type TurnLock,
+} from "./coordination.js";
 import { encodeAgentEvent, type AgentCard, type AgentEvent } from "./events.js";
 import { prepareTools, runTurn, type AgentTool, type TurnInput } from "./loop.js";
 import { Limits, type LimitsConfig } from "./limits.js";
@@ -101,6 +107,13 @@ export interface AgentConfig<Session> {
    * credentialed requests, as in RenderYes's server. Off unless supplied.
    */
   cors?: ViewHttpCorsOptions;
+  /**
+   * With several server processes: a shared lock (one turn per conversation)
+   * and a shared channel (a turn's events reach tabs on any process). The
+   * defaults work within one process. See `createPostgresTurnLock`.
+   */
+  lock?: TurnLock;
+  channel?: EventChannel;
 }
 
 export interface AdminAccess {
@@ -188,21 +201,11 @@ export function createAgent<Session>(config: AgentConfig<Session>): Agent<Sessio
       limits.chargeSpend(call),
   };
   const basePath = (config.basePath ?? "/api/agent").replace(/\/+$/, "");
-  // shortcut: per-process lock and listeners; with several server processes,
-  // use a shared lock and a shared channel (Redis, Postgres LISTEN).
-  /** Running turns: conversation id to owner. */
-  const running = new Map<string, string>();
-  const listeners = new Map<string, Set<(event: AgentEvent) => void>>();
-
-  const broadcast = (conversationId: string, event: AgentEvent) => {
-    for (const listener of listeners.get(conversationId) ?? []) {
-      try {
-        listener(event);
-      } catch {
-        // a closed listener; it removes itself on cancel
-      }
-    }
-  };
+  const lock = config.lock ?? createMemoryTurnLock();
+  const channel = config.channel ?? createMemoryEventChannel();
+  const turnTimeoutMs = config.turnTimeoutMs ?? 60_000;
+  // Outlives the turn's own timeout, which still leaves the record to save.
+  const lockTtlMs = turnTimeoutMs + 30_000;
 
   async function missionFacts(
     session: Session,
@@ -230,13 +233,18 @@ export function createAgent<Session>(config: AgentConfig<Session>): Agent<Sessio
     trigger: TurnRecord["trigger"];
     emit?: (event: AgentEvent) => void;
     isOpen: () => boolean;
+    lockToken: string;
   }): Promise<string> {
     const { conversation, request, input } = args;
     const runId = `run-${globalThis.crypto.randomUUID()}`;
     const reportError = (error: unknown) => config.onError?.(error, request);
     const emit = (event: AgentEvent) => {
       args.emit?.(event);
-      broadcast(conversation.id, event);
+      try {
+        void Promise.resolve(channel.publish(conversation.id, event)).catch(reportError);
+      } catch (error) {
+        reportError(error);
+      }
     };
     const page = input.kind === "message" ? input.page : undefined;
     const record: TurnRecord = {
@@ -277,7 +285,7 @@ export function createAgent<Session>(config: AgentConfig<Session>): Agent<Sessio
           store,
           maxRounds: config.maxRounds ?? 6,
           historyTurns: config.historyTurns ?? 20,
-          turnTimeoutMs: config.turnTimeoutMs ?? 60_000,
+          turnTimeoutMs,
           reportError,
           spend,
         },
@@ -320,7 +328,7 @@ export function createAgent<Session>(config: AgentConfig<Session>): Agent<Sessio
       record.endedAt = Date.now();
       record.visitorLeft = !args.isOpen();
       await finishRecord(record, request);
-      running.delete(conversation.id);
+      await lock.release(conversation.id, args.lockToken).catch(reportError);
     }
     return runId;
   }
@@ -407,10 +415,10 @@ export function createAgent<Session>(config: AgentConfig<Session>): Agent<Sessio
         ? await store.create(who.key)
         : await store.load(conversationId, who.key);
     if (!conversation) return json(404, { ok: false, error: "Conversation not found." });
-    if (running.has(conversation.id)) {
+    const lockToken = await lock.acquire(conversation.id, conversation.owner, lockTtlMs);
+    if (!lockToken) {
       return json(409, { ok: false, error: "Wait for the current reply to finish." });
     }
-    running.set(conversation.id, conversation.owner);
 
     const encoder = new TextEncoder();
     let open = true;
@@ -436,6 +444,7 @@ export function createAgent<Session>(config: AgentConfig<Session>): Agent<Sessio
             }
           },
           isOpen: () => open,
+          lockToken,
         });
         try {
           controller.close();
@@ -532,7 +541,7 @@ export function createAgent<Session>(config: AgentConfig<Session>): Agent<Sessio
     return json(200, {
       ok: true,
       conversationId: found.id,
-      running: running.has(found.id),
+      running: await lock.isHeld(found.id),
       items: visibleThread(found.messages),
       ...(missionView ? { mission: missionView } : {}),
     });
@@ -549,11 +558,11 @@ export function createAgent<Session>(config: AgentConfig<Session>): Agent<Sessio
       return json(404, { ok: false, error: "Conversation not found." });
     }
     const encoder = new TextEncoder();
-    let listener: ((event: AgentEvent) => void) | undefined;
+    let unsubscribe: (() => void) | undefined;
     let ping: ReturnType<typeof setInterval> | undefined;
     const stop = () => {
-      if (listener) listeners.get(id)?.delete(listener);
-      if (listeners.get(id)?.size === 0) listeners.delete(id);
+      unsubscribe?.();
+      unsubscribe = undefined;
       if (ping) clearInterval(ping);
     };
     const stream = new ReadableStream<Uint8Array>({
@@ -565,9 +574,7 @@ export function createAgent<Session>(config: AgentConfig<Session>): Agent<Sessio
             stop();
           }
         };
-        listener = (event) => write(encodeAgentEvent(event));
-        if (!listeners.has(id)) listeners.set(id, new Set());
-        listeners.get(id)!.add(listener);
+        unsubscribe = channel.subscribe(id, (event) => write(encodeAgentEvent(event)));
         write(": listening\n\n");
         // A comment line now and then keeps proxies from closing an idle stream.
         ping = setInterval(() => write(": ping\n\n"), LISTEN_PING_MS);
@@ -599,8 +606,8 @@ export function createAgent<Session>(config: AgentConfig<Session>): Agent<Sessio
     }
     const found = await store.load(input.conversationId, input.owner);
     if (!found) return refuse("not-found");
-    if (running.has(found.id)) return refuse("busy");
-    running.set(found.id, found.owner);
+    const lockToken = await lock.acquire(found.id, found.owner, lockTtlMs);
+    if (!lockToken) return refuse("busy");
     const request =
       input.request ??
       new Request(`http://agent.invalid${basePath}/wake`, { method: "POST" });
@@ -615,6 +622,7 @@ export function createAgent<Session>(config: AgentConfig<Session>): Agent<Sessio
       },
       trigger: "wake",
       isOpen: () => true,
+      lockToken,
     });
     return { ok: true as const, turnId };
   }
@@ -635,8 +643,8 @@ export function createAgent<Session>(config: AgentConfig<Session>): Agent<Sessio
     if (!from || !to) return { ok: false as const, reason: "invalid" as const };
     if (from === to) return { ok: true as const, moved: 0 };
     // shortcut: a turn starting between this check and the move fails to save;
-    // per-process, like the lock itself.
-    if ([...running.values()].includes(from)) {
+    // the visitor retries after signing in.
+    if (await lock.heldBy(from)) {
       return { ok: false as const, reason: "busy" as const };
     }
     return { ok: true as const, moved: await store.transfer(from, to) };

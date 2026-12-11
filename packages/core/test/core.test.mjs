@@ -923,3 +923,87 @@ test("fingerprintRegistry changes when a component's actions change", () => {
     fingerprintOf({ approve: { description: "The visitor approves this exact draft." } }),
   );
 });
+
+test("a filter may take its values from another request, but not from itself or from nowhere", () => {
+  const chained = (filter) => {
+    const candidate = dataAwarePlan();
+    candidate.dataRequests = [
+      ...candidate.dataRequests,
+      {
+        requestId: "by-source",
+        capabilityId: "trends.volume",
+        params: {},
+        query: { filter },
+      },
+    ];
+    return validatePlan(candidate, registry);
+  };
+  const good = chained({
+    combine: "all",
+    conditions: [
+      {
+        field: "priority",
+        operator: "in",
+        valuesFrom: { requestId: "support-volume", field: "priority" },
+      },
+    ],
+  });
+  assert.equal(good.ok, true, JSON.stringify(good.issues));
+
+  const self = chained({
+    combine: "all",
+    conditions: [
+      {
+        field: "priority",
+        operator: "in",
+        valuesFrom: { requestId: "by-source", field: "priority" },
+      },
+    ],
+  });
+  assert.equal(self.ok, false);
+  assert.equal(
+    self.issues.some((issue) => issue.code === "data-request-cycle"),
+    true,
+  );
+
+  const unknown = chained({
+    combine: "all",
+    conditions: [
+      {
+        field: "priority",
+        operator: "in",
+        valuesFrom: { requestId: "nowhere", field: "priority" },
+      },
+    ],
+  });
+  assert.equal(unknown.ok, false);
+  assert.equal(
+    unknown.issues.some((issue) => issue.code === "unknown-data-request"),
+    true,
+  );
+
+  // The operator must take a list, and the list cannot also be written out.
+  const eq = chained({
+    combine: "all",
+    conditions: [
+      {
+        field: "priority",
+        operator: "eq",
+        valuesFrom: { requestId: "support-volume", field: "priority" },
+      },
+    ],
+  });
+  assert.equal(eq.ok, false);
+  const both = chained({
+    combine: "all",
+    conditions: [
+      {
+        field: "priority",
+        operator: "in",
+        value: ["Urgent"],
+        valuesFrom: { requestId: "support-volume", field: "priority" },
+      },
+    ],
+  });
+  assert.equal(both.ok, false);
+});

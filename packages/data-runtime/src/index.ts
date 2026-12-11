@@ -24,20 +24,27 @@ import type {
   DataRequest,
   FilterCondition,
   FilterGroup,
+  FilterNode,
   FilterOperator,
   JsonPrimitive,
+  JsonValue,
   PlanV3_1,
   QuerySpec,
 } from "@renderyes/core";
-import { validateQuerySpec } from "@renderyes/core";
-import { applyValidatedQuery, firstOrderingViolation, isRow } from "./query.js";
+import { chainedRequestIds, validateQuerySpec } from "@renderyes/core";
+import {
+  applyValidatedQuery,
+  firstOrderingViolation,
+  isRow,
+  readField,
+} from "./query.js";
 import {
   createExecutionSignal,
   effectiveTimeout,
   positiveInteger,
   raceWithAbort,
 } from "./execution-shared.js";
-import { composeExecutedData, type CompositionResult } from "./compose.js";
+import { asSuccessRows, composeExecutedData, type CompositionResult } from "./compose.js";
 import { joinExecutedData, type JoinResult } from "./join.js";
 export * from "./compose.js";
 export * from "./join.js";
@@ -121,13 +128,68 @@ function allowedValueIssues(
   ];
 }
 
+/**
+ * A `valuesFrom` reference must name another request of this plan whose
+ * capability's output exposes the field, and that request must not be an
+ * aggregation (its rows carry columns, not the data type's fields).
+ */
+function chainedValuesIssues(
+  condition: FilterCondition,
+  nodePath: string,
+  request: DataRequest,
+  manifest: PlannerManifest,
+  siblings: readonly DataRequest[] | undefined,
+): QueryIssue[] {
+  const from = condition.valuesFrom!;
+  if (from.requestId === request.requestId) {
+    return [
+      {
+        path: `${nodePath}.valuesFrom.requestId`,
+        message: `A request cannot take filter values from itself`,
+      },
+    ];
+  }
+  if (!siblings) return [];
+  const source = siblings.find((candidate) => candidate.requestId === from.requestId);
+  if (!source) {
+    return [
+      {
+        path: `${nodePath}.valuesFrom.requestId`,
+        message: `Filter takes values from unknown data request "${from.requestId}"`,
+      },
+    ];
+  }
+  if (source.query?.groupBy?.length || source.query?.aggregates?.length) {
+    return [
+      {
+        path: `${nodePath}.valuesFrom.requestId`,
+        message: `Data request "${from.requestId}" is an aggregation, so its rows carry no "${from.field}" to take values from`,
+      },
+    ];
+  }
+  const sourceCapability = manifest.capabilities.find(
+    (candidate) => candidate.id === source.capabilityId,
+  );
+  const sourceType = manifest.dataTypes.find(
+    (candidate) => candidate.id === sourceCapability?.output.dataTypeId,
+  );
+  if (!sourceType || !(from.field in (sourceType.fields ?? {}))) {
+    return [
+      {
+        path: `${nodePath}.valuesFrom.field`,
+        message: `Data request "${from.requestId}" does not expose field "${from.field}" to take values from`,
+      },
+    ];
+  }
+  return [];
+}
+
 function operatorAllowedForType(operator: FilterOperator, semanticType: string): boolean {
   if (ORDERED_OPERATORS.has(operator)) return ORDERED_TYPES.has(semanticType);
   if (TEXT_OPERATORS.has(operator)) return TEXT_TYPES.has(semanticType);
   // eq/not-eq/in/not-in/is-null/is-not-null apply to any type.
   return true;
 }
-
 
 /**
  * Semantically checks model-selected query fields against the exact
@@ -136,6 +198,12 @@ function operatorAllowedForType(operator: FilterOperator, semanticType: string):
 export function validateDataRequestQuery(
   manifest: PlannerManifest,
   request: DataRequest,
+  /**
+   * The plan's other requests, for a filter that takes `valuesFrom` one of
+   * them: the reference must name a request whose output exposes the field.
+   * Without the list, references are checked for shape only.
+   */
+  siblings?: readonly DataRequest[],
 ): QueryValidationResult {
   if (!request.query) return { ok: true };
 
@@ -197,6 +265,10 @@ export function validateDataRequestQuery(
           path: `${nodePath}.field`,
           message: `Capability "${capability.id}" does not advertise filter field "${node.field}"`,
         });
+        continue;
+      }
+      if (node.valuesFrom) {
+        issues.push(...chainedValuesIssues(node, nodePath, request, manifest, siblings));
         continue;
       }
       const semanticType = fieldSemanticType(node.field);
@@ -345,6 +417,10 @@ export type ExecutionFailureCode =
   | "TIMEOUT"
   | "RUNTIME_ERROR"
   | "INVALID_RUNTIME_RESULT"
+  /** A request took its filter values from a request that failed, or that the plan never ran. */
+  | "CHAIN_INPUT_FAILED"
+  /** The referenced rows carried more distinct values than `maxChainedValues` allows. */
+  | "CHAIN_TOO_WIDE"
   /**
    * The plan aggregates over a result the upstream cut short. Refused because
    * an aggregate over a partial dataset is not a partial answer — it is a
@@ -500,6 +576,21 @@ export interface DataExecutorOptions {
    * first N" instead of quietly presenting a partial answer as a whole one.
    */
   maxRowsPerRequest?: number;
+  /**
+   * The most upstream calls one request may make while a runtime follows
+   * pages, the first included. Passed to the runtime as
+   * `CapabilityExecutionContext.maximumPages`; a walk that stops here with
+   * pages still to come reports `moreAvailable`, and `truncated` when the
+   * plan's ask was not met. Defaults to `DEFAULT_MAX_PAGES`.
+   */
+  maxPagesPerRequest?: number;
+  /**
+   * The most distinct values one request may take from another's rows
+   * through `valuesFrom`. Above it the dependent request fails with
+   * `CHAIN_TOO_WIDE` rather than sending a filter the upstream cannot hold
+   * or scanning in memory for it. Defaults to `DEFAULT_MAX_CHAINED_VALUES`.
+   */
+  maxChainedValues?: number;
   /** Clock injection, so freshness and timeout behaviour can be tested without waiting. */
   now?: () => number;
 }
@@ -511,6 +602,10 @@ export interface DataExecutorOptions {
  * a pathological plan cannot storm an upstream.
  */
 export const DEFAULT_MAX_CONCURRENT_REQUESTS = 6;
+/** Upstream calls one request may make while following pages. See `DataExecutorOptions.maxPagesPerRequest`. */
+export const DEFAULT_MAX_PAGES = 10;
+/** Distinct values one request may take from another's rows. See `DataExecutorOptions.maxChainedValues`. */
+export const DEFAULT_MAX_CHAINED_VALUES = 200;
 
 /**
  * Runs `task` over every item with at most `limit` in flight.
@@ -606,31 +701,178 @@ export async function executeDataRequest<Session>(
 export async function executePlanDataRequests<Session>(
   input: ExecutePlanDataInput<Session>,
 ): Promise<ExecutedPlanData> {
-  const entries = await mapWithConcurrency(
-    input.plan.dataRequests,
-    input.options?.maxConcurrentRequests ?? DEFAULT_MAX_CONCURRENT_REQUESTS,
-    async (request) => {
+  // Requests run in waves: everything that takes no values from another
+  // request first, then each request whose sources have settled, with its
+  // `valuesFrom` conditions replaced by the values those sources returned.
+  // Validation already refused a cycle or an unknown reference, so a request
+  // that never becomes ready here is one whose source failed to exist at all.
+  const concurrency =
+    input.options?.maxConcurrentRequests ?? DEFAULT_MAX_CONCURRENT_REQUESTS;
+  const results: Record<string, ExecutionResult> = {};
+  let pending = [...input.plan.dataRequests];
+  while (pending.length > 0) {
+    const ready = pending.filter((request) =>
+      chainedRequestIds(request).every((id: string) => id in results),
+    );
+    if (ready.length === 0) {
+      for (const request of pending) {
+        results[request.requestId] = failure(
+          "CHAIN_INPUT_FAILED",
+          `Data request "${request.requestId}" takes filter values from a request this plan does not run`,
+          false,
+        );
+      }
+      break;
+    }
+    const entries = await mapWithConcurrency(ready, concurrency, async (request) => {
       input.onRequestStarted?.(request.requestId);
-      const result = await executeDataRequest({
-        request,
-        dataCatalog: input.plan.dataCatalog,
-        catalog: input.catalog,
-        runtimes: input.runtimes,
-        session: input.session,
-        host: input.host,
-        signal: input.signal,
-        planId: input.plan.planId,
-        options: input.options,
-      });
+      const result = await executeChained(input, request, results);
       input.onRequestSettled?.(request.requestId, result);
       return [request.requestId, result] as const;
-    },
-  );
+    });
+    for (const [requestId, result] of entries) results[requestId] = result;
+    pending = pending.filter((request) => !ready.includes(request));
+  }
 
   return {
     planId: input.plan.planId,
-    results: Object.fromEntries(entries),
+    results,
   };
+}
+
+/**
+ * Runs one request after substituting the values its filter takes from
+ * settled requests. The substitution happens here, in trusted code, from
+ * rows the executor already holds: the plan named a request and a field,
+ * and the model never saw a value.
+ */
+async function executeChained<Session>(
+  input: ExecutePlanDataInput<Session>,
+  request: DataRequest,
+  settled: Readonly<Record<string, ExecutionResult>>,
+): Promise<ExecutionResult> {
+  const base: ExecuteDataRequestInput<Session> = {
+    request,
+    dataCatalog: input.plan.dataCatalog,
+    catalog: input.catalog,
+    runtimes: input.runtimes,
+    session: input.session,
+    host: input.host,
+    signal: input.signal,
+    planId: input.plan.planId,
+    options: input.options,
+  };
+  const references = chainedRequestIds(request);
+  if (references.length === 0) return executeDataRequest(base);
+
+  const startedAt = (input.options?.now ?? Date.now)();
+  const cap = positiveInteger(
+    input.options?.maxChainedValues,
+    DEFAULT_MAX_CHAINED_VALUES,
+  );
+  let inputIncomplete = false;
+  let emptied = false;
+  const substitute = (node: FilterNode): FilterNode | undefined => {
+    if ("combine" in node) {
+      return { ...node, conditions: node.conditions.map(substitute).filter(isNode) };
+    }
+    if (!node.valuesFrom) return node;
+    const source = settled[node.valuesFrom.requestId];
+    const rows = asSuccessRows(source);
+    if (!source || !source.ok || !rows) {
+      throw new ChainFailure(
+        "CHAIN_INPUT_FAILED",
+        `Data request "${request.requestId}" takes filter values from "${node.valuesFrom.requestId}", which ${
+          source && !source.ok
+            ? `failed: ${source.error.message}`
+            : "returned no rows to take them from"
+        }`,
+      );
+    }
+    const sourceProvenance = source.provenance as DataProvenance;
+    if (sourceProvenance.moreAvailable === true || sourceProvenance.truncated === true) {
+      inputIncomplete = true;
+    }
+    const values: JsonValue[] = [];
+    const seen = new Set<string>();
+    for (const row of rows.rows) {
+      const value = readField(row, node.valuesFrom.field);
+      if (value === undefined || value === null || typeof value === "object") continue;
+      const key = `${typeof value}:${String(value)}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      values.push(value);
+      if (values.length > cap) {
+        throw new ChainFailure(
+          "CHAIN_TOO_WIDE",
+          `Data request "${request.requestId}" would take more than ${cap} distinct "${node.valuesFrom.field}" values from "${node.valuesFrom.requestId}"; narrow that request first`,
+        );
+      }
+    }
+    if (values.length === 0 && node.operator === "in") emptied = true;
+    const { valuesFrom: _from, ...rest } = node;
+    return { ...rest, value: values };
+  };
+  let prepared: DataRequest;
+  try {
+    const filter = request.query?.filter ? substitute(request.query.filter) : undefined;
+    prepared = {
+      ...request,
+      ...(request.query
+        ? {
+            query: {
+              ...request.query,
+              ...(filter && "combine" in filter ? { filter } : {}),
+            },
+          }
+        : {}),
+    };
+  } catch (error) {
+    const result =
+      error instanceof ChainFailure
+        ? failure(error.code, error.message, false)
+        : failure("RUNTIME_ERROR", "Capability execution failed", true);
+    await auditSafely(base, result, startedAt);
+    return result;
+  }
+  if (emptied) {
+    // Nothing to match: "orders for these customers" with no customers is an
+    // empty answer, settled here rather than sent upstream as `in []`, which
+    // some APIs read as "no condition". Reported complete unless the source
+    // was itself cut short, in which case the emptiness is not provable.
+    const capability = findCapability(input.catalog, request.capabilityId);
+    const result: ExecutionResult = {
+      ok: true,
+      data: [],
+      provenance: {
+        sources: (capability?.sourceIds ?? []).map((sourceId) => ({ sourceId })),
+        freshness: { asOf: new Date(startedAt).toISOString() },
+        ...(inputIncomplete ? { moreAvailable: true, truncated: true } : {}),
+      },
+    };
+    await auditSafely(base, result, startedAt);
+    return result;
+  }
+  const result = await executeDataRequest({ ...base, request: prepared });
+  if (!inputIncomplete || !result.ok) return result;
+  // The source rows were not all of them, so these rows are not all of theirs.
+  return {
+    ...result,
+    provenance: { ...result.provenance, moreAvailable: true, truncated: true },
+  };
+}
+
+class ChainFailure extends Error {
+  constructor(
+    readonly code: "CHAIN_INPUT_FAILED" | "CHAIN_TOO_WIDE",
+    message: string,
+  ) {
+    super(message);
+  }
+}
+
+function isNode(node: FilterNode | undefined): node is FilterNode {
+  return node !== undefined;
 }
 
 export interface ExecutedPlanDataWithCompositions extends ExecutedPlanData {
@@ -703,10 +945,8 @@ async function executeTrusted<Session>(
     );
   }
 
-  const queryValidation = validateDataRequestQuery(
-    createPlannerManifest(input.catalog),
-    input.request,
-  );
+  const plannerManifest = createPlannerManifest(input.catalog);
+  const queryValidation = validateDataRequestQuery(plannerManifest, input.request);
   if (!queryValidation.ok) {
     return failure(
       "INVALID_QUERY",
@@ -832,6 +1072,17 @@ async function executeTrusted<Session>(
       runtime.execute(input.request.params, {
         identity: Object.freeze({ ...identity }),
         signal: executionSignal.signal,
+        // How far a paging runtime walks when the plan names no limit: the
+        // capability's own ceiling, never past the executor's row budget,
+        // since rows beyond either are cut on return anyway.
+        maximumRows: Math.min(
+          walkCeiling(plannerManifest, capability.id),
+          positiveInteger(input.options?.maxRowsPerRequest, DEFAULT_MAX_ROWS),
+        ),
+        maximumPages: positiveInteger(
+          input.options?.maxPagesPerRequest,
+          DEFAULT_MAX_PAGES,
+        ),
         // The plan's own limit, so a runtime that can push paging upstream
         // does. `applyValidatedQuery` and the row budget below still run: this
         // narrows what is fetched, it does not replace what bounds it.
@@ -923,7 +1174,9 @@ async function executeTrusted<Session>(
           "ORDERING_NOT_APPLIED",
           `"${capability.id}" was asked to order by ${(input.request.query.sort ?? [])
             .map((entry) => `${entry.field} ${entry.direction}`)
-            .join(", ")} and returned rows ${violation.index} and ${violation.index + 1} out of ` +
+            .join(
+              ", ",
+            )} and returned rows ${violation.index} and ${violation.index + 1} out of ` +
             `order on "${violation.field}", so the upstream did not apply the ordering it was ` +
             `sent. The usual cause is an orderingArgument grammar that this upstream does not ` +
             `parse — it ignores an expression it cannot read rather than rejecting it. Check the ` +
@@ -1032,7 +1285,8 @@ function withNarrowingProvenance(
   const fetchIncomplete =
     provenance.moreAvailable === true || provenance.truncated === true;
   if (!fetchIncomplete || !Array.isArray(fetched)) return provenance;
-  if (!narrowsBeyondFetch(query, fetched.length, orderingPushed, filterPushed)) return provenance;
+  if (!narrowsBeyondFetch(query, fetched.length, orderingPushed, filterPushed))
+    return provenance;
   return {
     ...provenance,
     narrowedAfterFetch: true,
@@ -1075,11 +1329,18 @@ function narrowsBeyondFetch(
   // to prevent, and just as misleading.
   if (query.sort?.length && !orderingPushed) return true;
   if (query.offset !== undefined || query.limit !== undefined) {
-    const windowEnd =
-      (query.offset ?? 0) + (query.limit ?? Number.POSITIVE_INFINITY);
+    const windowEnd = (query.offset ?? 0) + (query.limit ?? Number.POSITIVE_INFINITY);
     return fetchedRows < windowEnd;
   }
   return false;
+}
+
+/** The capability's effective row ceiling, as the planning contract advertises it. */
+function walkCeiling(manifest: PlannerManifest, capabilityId: string): number {
+  const capability = manifest.capabilities.find(
+    (candidate) => candidate.id === capabilityId,
+  );
+  return capability ? effectiveLimitCeiling(capability) : DEFAULT_MAX_ROWS;
 }
 
 /**

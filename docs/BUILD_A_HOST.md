@@ -31,45 +31,45 @@ Signatures and routes live in [`API.md`](API.md); symptoms and their causes in
 
 ## 1. What this gives you
 
-| A visitor does this | They get this |
-|---|---|
-| Types "what can I cook right now?" | An approved, validated view composed from your data, drawn with your components |
-| Types "only the ones under 30 minutes" into the same box | A **revision** of the view on screen, not a new question |
-| Clicks a column header in your own table | A **refinement** — sort, filter, limit, remove, reorder — applied as a plan edit with **no model call** |
-| Asks something the approved data cannot answer | A refusal that says why, plus your own suggestion chips as "what you can ask instead" |
-| Asks something answerable two materially different ways | A clarifying question, not a guess |
-| Keeps a view | A saved view with its own URL, replayed against current data on reopen |
-| Drags a panel, or focuses its grip and presses an arrow | The panels rearrange on screen instantly and the arrangement persists in the background |
-| Pins one panel of a multi-panel view | That panel filed as its own saved view |
+| A visitor does this                                      | They get this                                                                                           |
+| -------------------------------------------------------- | ------------------------------------------------------------------------------------------------------- |
+| Types "what can I cook right now?"                       | An approved, validated view composed from your data, drawn with your components                         |
+| Types "only the ones under 30 minutes" into the same box | A **revision** of the view on screen, not a new question                                                |
+| Clicks a column header in your own table                 | A **refinement** — sort, filter, limit, remove, reorder — applied as a plan edit with **no model call** |
+| Asks something the approved data cannot answer           | A refusal that says why, plus your own suggestion chips as "what you can ask instead"                   |
+| Asks something answerable two materially different ways  | A clarifying question, not a guess                                                                      |
+| Keeps a view                                             | A saved view with its own URL, replayed against current data on reopen                                  |
+| Drags a panel, or focuses its grip and presses an arrow  | The panels rearrange on screen instantly and the arrangement persists in the background                 |
+| Pins one panel of a multi-panel view                     | That panel filed as its own saved view                                                                  |
 
 And for you:
 
-| Feature | Detail |
-|---|---|
-| Streaming compose | The surface renders a skeleton the moment the plan validates and fills each slot as its data lands. On by default; `stream: false` for a buffering proxy. |
-| Revision | `previousPlanId` interprets a prompt in the context of the current view. Your UI passes it only from revision controls. |
-| Declarative refinement | `setSort`, `setFilter`, `clearFilter`, `setLimit`, `removeNode`, `reorderNodes`, `setInput`. Re-validated against the approved catalog, so a refinement can never widen what a visitor may see. |
-| Clarification questions | `errorKind: "needs-clarification"` plus a `clarification` object. Not an error — render it as a question. |
-| Refusal with suggestions | Your `suggestions` chips are rendered inside a refusal, so a dead end becomes a next step. Nothing in them is model-generated. |
-| Saved views + bookmarkable URLs | `save()`, `listSaved()`, `reopen()`, `deleteSaved()`, `pin()`. The URL is owner-scoped: pasting it to a colleague will not open it for them. |
-| Drag / keyboard rearrange | Built into `ViewWorkspace`; `reorderPanels(nodeIds)` if you build your own UI. |
-| Coverage report | `GET /api/coverage?catalogId=<id>` maps every approved data type to the components that can render it. The fastest way to find the next component worth writing. |
-| Observability | `onComposeMetrics` (once per compose: `planMs` vs `dataMs`, tokens, outcome, `cached`) and `onModelCall` (once per model call, with an OTLP/GenAI exporter for Langfuse or any collector). No prompt text or fetched rows unless you opt in. |
+| Feature                         | Detail                                                                                                                                                                                                                                       |
+| ------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Streaming compose               | The surface renders a skeleton the moment the plan validates and fills each slot as its data lands. On by default; `stream: false` for a buffering proxy.                                                                                    |
+| Revision                        | `previousPlanId` interprets a prompt in the context of the current view. Your UI passes it only from revision controls.                                                                                                                      |
+| Declarative refinement          | `setSort`, `setFilter`, `clearFilter`, `setLimit`, `removeNode`, `reorderNodes`, `setInput`. Re-validated against the approved catalog, so a refinement can never widen what a visitor may see.                                              |
+| Clarification questions         | `errorKind: "needs-clarification"` plus a `clarification` object. Not an error — render it as a question.                                                                                                                                    |
+| Refusal with suggestions        | Your `suggestions` chips are rendered inside a refusal, so a dead end becomes a next step. Nothing in them is model-generated.                                                                                                               |
+| Saved views + bookmarkable URLs | `save()`, `listSaved()`, `reopen()`, `deleteSaved()`, `pin()`. The URL is owner-scoped: pasting it to a colleague will not open it for them.                                                                                                 |
+| Drag / keyboard rearrange       | Built into `ViewWorkspace`; `reorderPanels(nodeIds)` if you build your own UI.                                                                                                                                                               |
+| Coverage report                 | `GET /api/coverage?catalogId=<id>` maps every approved data type to the components that can render it. The fastest way to find the next component worth writing.                                                                             |
+| Observability                   | `onComposeMetrics` (once per compose: `planMs` vs `dataMs`, tokens, outcome, `cached`) and `onModelCall` (once per model call, with an OTLP/GenAI exporter for Langfuse or any collector). No prompt text or fetched rows unless you opt in. |
 
 ### The published packages
 
-| Package | What it is |
-|---|---|
-| `@renderyes/react` | **Frontend entry point.** `ViewProvider`, `ViewWorkspace`, `ViewLauncher`, `ViewSurface`, `useViewCompose`, `defineView`, `ingestViews`, `defineHostComponent`. |
-| `@renderyes/server` | **Backend entry point.** `createViewServer`, `createViewHttpHandler`, the catalog registries, and the compose pipeline. `toNodeHandler` is exported by `@renderyes/server/node`. Model keys and upstream credentials live here. |
-| `@renderyes/starter-catalog` | Prebuilt components: data table, metric card, card grid, item list, detail panel, media gallery, record-with-lines, and charts. Matched to data by *shape*, not by your type names. |
-| `@renderyes/site-sdk` | `defineSite`, `defineSurface`, `defineComponent`, `toSiteManifest`, `defineProps`, `field`. Builds the UI catalog you publish. |
-| `@renderyes/capability-catalog` | Capability catalog contracts, schema discovery, and the code-first GraphQL helpers (`@renderyes/capability-catalog/graphql`). Ships the `renderyes-catalog` CLI. |
-| `@renderyes/core` | Plan schema, validation, migration, A2UI interop. |
-| `@renderyes/planner` | Provider-neutral plan composition. |
-| `@renderyes/data-runtime` | The trusted capability executor — the only thing that touches your upstream. |
-| `@renderyes/catalog-review` | The local review UI (`npx @renderyes/catalog-review`). Installed only while you build a catalog. |
-| `@renderyes/generate` | Dev-time CLI that drafts a bespoke, host-styled component from your approved contract, verifies it, and emits a reviewable diff. Installed only when you use it — see §8. |
+| Package                         | What it is                                                                                                                                                                                                                      |
+| ------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `@renderyes/react`              | **Frontend entry point.** `ViewProvider`, `ViewWorkspace`, `ViewLauncher`, `ViewSurface`, `useViewCompose`, `defineView`, `ingestViews`, `defineHostComponent`.                                                                 |
+| `@renderyes/server`             | **Backend entry point.** `createViewServer`, `createViewHttpHandler`, the catalog registries, and the compose pipeline. `toNodeHandler` is exported by `@renderyes/server/node`. Model keys and upstream credentials live here. |
+| `@renderyes/starter-catalog`    | Prebuilt components: data table, metric card, card grid, item list, detail panel, media gallery, record-with-lines, and charts. Matched to data by _shape_, not by your type names.                                             |
+| `@renderyes/site-sdk`           | `defineSite`, `defineSurface`, `defineComponent`, `toSiteManifest`, `defineProps`, `field`. Builds the UI catalog you publish.                                                                                                  |
+| `@renderyes/capability-catalog` | Capability catalog contracts, schema discovery, and the code-first GraphQL helpers (`@renderyes/capability-catalog/graphql`). Ships the `renderyes-catalog` CLI.                                                                |
+| `@renderyes/core`               | Plan schema, validation, migration, A2UI interop.                                                                                                                                                                               |
+| `@renderyes/planner`            | Provider-neutral plan composition.                                                                                                                                                                                              |
+| `@renderyes/data-runtime`       | The trusted capability executor — the only thing that touches your upstream.                                                                                                                                                    |
+| `@renderyes/catalog-review`     | The local review UI (`npx @renderyes/catalog-review`). Installed only while you build a catalog.                                                                                                                                |
+| `@renderyes/generate`           | Dev-time CLI that drafts a bespoke, host-styled component from your approved contract, verifies it, and emits a reviewable diff. Installed only when you use it — see §8.                                                       |
 
 **What you install directly:**
 
@@ -85,7 +85,7 @@ your service imports the starter components' `.definition` twins (it will —
 see §7). A backend import requires the package to be a direct backend
 dependency, even when the frontend already declares it.
 
-> **pnpm and Yarn caveat.** If your service *directly imports*
+> **pnpm and Yarn caveat.** If your service _directly imports_
 > `@renderyes/site-sdk` or `@renderyes/capability-catalog/graphql` — the
 > code-first catalog route does both — name those in your own
 > `package.json` too. They resolve transitively under npm's flat
@@ -135,11 +135,11 @@ Additional enforced boundaries:
 2. **Your own data source** — a host runtime registered in code, or an OpenAPI
    or GraphQL endpoint. RenderYes executes only the reads you approve.
 3. **A model API key — required for planning.** OpenAI or Gemini, configured
-   server-side by environment-variable *name*, never by value, in
+   server-side by environment-variable _name_, never by value, in
    `planProviders`. To exercise the pipeline end to end (install → publish →
    compose → render) before spending a token, configure a plan you wrote
    yourself instead: `planProviders: [{ id: "rehearsal", plans: [myPlan] }]`.
-   With nothing configured, compose refuses and reports what *is* wired up.
+   With nothing configured, compose refuses and reports what _is_ wired up.
 4. **An admin secret you mint yourself.** The publish and diagnostics routes sit
    behind a `requireAdmin` function you write. There is no default and no
    built-in credential. Decide what it is before §4.
@@ -193,7 +193,7 @@ pnpm add @renderyes/site-sdk @renderyes/capability-catalog   # code-first catalo
 
 ### Charts
 
-The chart *views* are the only thing in the suite that needs `recharts`. It is
+The chart _views_ are the only thing in the suite that needs `recharts`. It is
 an optional peer:
 
 ```bash
@@ -203,7 +203,11 @@ npm install recharts        # frontend only
 Then import the rendering components from the charts entry:
 
 ```js
-import { createBarChart, createDonutChart, createLineChart } from "@renderyes/starter-catalog/charts";
+import {
+  createBarChart,
+  createDonutChart,
+  createLineChart,
+} from "@renderyes/starter-catalog/charts";
 ```
 
 > **This trips people.** On the **server** you import the recharts-free
@@ -227,16 +231,16 @@ import { createBarChart, createDonutChart, createLineChart } from "@renderyes/st
 After installing, the integration documents are on disk at
 `node_modules/@renderyes/server/docs/`:
 
-| File | Covers |
-|---|---|
-| `QUICKSTART.md` | Shortest path from empty `node_modules` to a composed view |
-| `INTEGRATION.md` | Backend wiring, publishing, cost controls, and persistence |
-| `AUTHORING_VIEWS.md` | The component contract, written to hand to whoever writes components |
-| `CATALOG.md` | The code-first catalog recipe in full |
-| `API.md` | Public behavior and defaults |
-| `TROUBLESHOOTING.md` | Symptoms, causes, and fixes |
-| `HOST_INTEGRATION_STEPS.md` | The integration sequence at a glance |
-| `EXAMPLE_HOST.md` | The example domain used throughout the guides |
+| File                        | Covers                                                               |
+| --------------------------- | -------------------------------------------------------------------- |
+| `QUICKSTART.md`             | Shortest path from empty `node_modules` to a composed view           |
+| `INTEGRATION.md`            | Backend wiring, publishing, cost controls, and persistence           |
+| `AUTHORING_VIEWS.md`        | The component contract, written to hand to whoever writes components |
+| `CATALOG.md`                | The code-first catalog recipe in full                                |
+| `API.md`                    | Public behavior and defaults                                         |
+| `TROUBLESHOOTING.md`        | Symptoms, causes, and fixes                                          |
+| `HOST_INTEGRATION_STEPS.md` | The integration sequence at a glance                                 |
+| `EXAMPLE_HOST.md`           | The example domain used throughout the guides                        |
 
 This guide is the on-ramp; those are the reference. Where this guide says "see
 `INTEGRATION.md`", that is the file it means.
@@ -260,12 +264,12 @@ the client.
 These will not let you skip them quietly. Read this list before you write the
 config.
 
-| Field | Where | What happens if you get it wrong |
-|---|---|---|
-| `requireAdmin` | `createViewHttpHandler` | **Required, and required to be a function.** Every possible default is wrong: open ships a publish endpoint an anonymous caller can use to replace your capability catalog; closed breaks the review UI with a 403 that looks like our bug. A dev host with no admin concept can pass `() => true` — but it will be written down and greppable. |
-| `allowedUpstreamOrigins` | `createViewServer` | **Fails closed.** An absent or empty list rejects *every* destination at execution time. Name your origins even when the only capability server is your own process (`["http://127.0.0.1:4000"]`). Compared by parsed origin — scheme, host, and port — never by string prefix. |
-| `resolveViewOwner` | `createViewServer` | Required by every path that looks a plan up by id: **refine, revise, save, pin, and the panel rearrange**. Absence is a refusal, not a pass — without an owner key any caller holding a `planId` could act on another visitor's view. Only a host that composes statelessly can omit it. |
-| `graphql.resolveProvenance` | `createViewServer` | Required to publish a GraphQL catalog at all: `publishReviewedCatalog` rejects a `bindingKind: "graphql"` payload without it. Every returned row is attributed to a source; without the resolver each request fails with `PROVENANCE_UNAVAILABLE` *after* it already has data. `resolveHeaders` is the sibling that attaches upstream credentials, and it receives `endpoint` and `destinationOrigin` so you can vary credentials by destination. |
+| Field                       | Where                   | What happens if you get it wrong                                                                                                                                                                                                                                                                                                                                                                                                                  |
+| --------------------------- | ----------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `requireAdmin`              | `createViewHttpHandler` | **Required, and required to be a function.** Every possible default is wrong: open ships a publish endpoint an anonymous caller can use to replace your capability catalog; closed breaks the review UI with a 403 that looks like our bug. A dev host with no admin concept can pass `() => true` — but it will be written down and greppable.                                                                                                   |
+| `allowedUpstreamOrigins`    | `createViewServer`      | **Fails closed.** An absent or empty list rejects _every_ destination at execution time. Name your origins even when the only capability server is your own process (`["http://127.0.0.1:4000"]`). Compared by parsed origin — scheme, host, and port — never by string prefix.                                                                                                                                                                   |
+| `resolveViewOwner`          | `createViewServer`      | Required by every path that looks a plan up by id: **refine, revise, save, pin, and the panel rearrange**. Absence is a refusal, not a pass — without an owner key any caller holding a `planId` could act on another visitor's view. Only a host that composes statelessly can omit it.                                                                                                                                                          |
+| `graphql.resolveProvenance` | `createViewServer`      | Required to publish a GraphQL catalog at all: `publishReviewedCatalog` rejects a `bindingKind: "graphql"` payload without it. Every returned row is attributed to a source; without the resolver each request fails with `PROVENANCE_UNAVAILABLE` _after_ it already has data. `resolveHeaders` is the sibling that attaches upstream credentials, and it receives `endpoint` and `destinationOrigin` so you can vary credentials by destination. |
 
 ### The service module
 
@@ -331,7 +335,11 @@ export const viewServer = createViewServer({
   // the credential. An entry may instead be `{id, plans}` — a plan you supply,
   // for running the pipeline without a model.
   planProviders: [
-    { id: "openai", apiKeyEnv: "OPENAI_API_KEY", model: process.env.OPENAI_MODEL || "gpt-4o" },
+    {
+      id: "openai",
+      apiKeyEnv: "OPENAI_API_KEY",
+      model: process.env.OPENAI_MODEL || "gpt-4o",
+    },
   ],
 
   // Saved views. In-memory and therefore per-process: views vanish on
@@ -346,18 +354,21 @@ export const viewServer = createViewServer({
   // One compact line per compose. Wrapped by the server, so a logging
   // failure can never fail a compose. No prompt text, no fetched rows.
   onComposeMetrics: (metrics) => {
-    console.log("[renderyes compose] " + JSON.stringify({
-      outcome: metrics.outcome,
-      totalMs: metrics.totalMs,
-      planMs: metrics.planMs,      // model generation
-      dataMs: metrics.dataMs,      // your upstream
-      modelCalls: metrics.modelCalls,
-      inputTokens: metrics.inputTokens,
-      outputTokens: metrics.outputTokens,
-      cached: metrics.cached,
-      capabilities: metrics.capabilityCount,
-      failedRequests: metrics.failedRequestCount,
-    }));
+    console.log(
+      "[renderyes compose] " +
+        JSON.stringify({
+          outcome: metrics.outcome,
+          totalMs: metrics.totalMs,
+          planMs: metrics.planMs, // model generation
+          dataMs: metrics.dataMs, // your upstream
+          modelCalls: metrics.modelCalls,
+          inputTokens: metrics.inputTokens,
+          outputTokens: metrics.outputTokens,
+          cached: metrics.cached,
+          capabilities: metrics.capabilityCount,
+          failedRequests: metrics.failedRequestCount,
+        }),
+    );
   },
 });
 ```
@@ -392,7 +403,7 @@ export const viewHttpHandler = createViewHttpHandler(viewServer, {
     allowedOrigins: [
       "http://localhost:4000",
       "http://127.0.0.1:4000",
-      "http://localhost:5173",   // Vite dev server
+      "http://localhost:5173", // Vite dev server
     ],
   },
 
@@ -438,7 +449,9 @@ const renderYesPaths = new Set(VIEW_HTTP_ROUTES.map((route) => route.path));
 // listen(), and only when you configured `catalogStore`.
 const restored = await viewServer.restorePublishedCatalogs();
 for (const failure of restored.failures) {
-  console.error(`Could not restore ${failure.kind} catalog "${failure.id}": ${failure.reason}`);
+  console.error(
+    `Could not restore ${failure.kind} catalog "${failure.id}": ${failure.reason}`,
+  );
 }
 
 const server = createServer(async (req, res) => {
@@ -464,7 +477,7 @@ framework-specific.
 
 ### Surviving a restart
 
-Both registries are in-memory and have to be. What *is* persistable is the
+Both registries are in-memory and have to be. What _is_ persistable is the
 publish input, and replaying it at boot is the same function with the same
 argument. Set `catalogStore` and the package does the write-through:
 
@@ -486,16 +499,18 @@ one stale catalog does not stop the process serving the others.
 
 ### Limits worth knowing
 
-| Limit | Default | Why |
-|---|---|---|
-| `ModelProviderConfig.timeoutMs` | 60s | Per model call. |
-| `ViewServerConfig.composeDeadlineMs` | 45s | Wall clock across the whole request — planning *and* execution. Reported on the envelope and on `RUN_STARTED` so a client can derive its timeout. Refine and reopen draw from it too. |
-| `ViewServerConfig.planDeadlineMs` | 40s | Wall clock across the planning phase, every repair attempt included. Clamped to sit inside `composeDeadlineMs`. |
-| Prompt length | 2000 chars | Rejected before the provider is called, so an oversized prompt costs nothing. |
-| `maxConcurrentRequests` | 6 | A twelve-capability plan otherwise opened twelve simultaneous connections to your own API. |
-| `contractTokenBudget` | 25,000 | Approximate tokens of planning contract past which a publish reports itself over budget, with the levers named. A warning; nothing is refused. |
-| `contractTokenCeiling` | none | Set it to refuse such a publish outright, before anything is persisted. No default, because a publish that starts refusing a catalog you have been serving is worse than the cost you already have. |
-| `maxBodyBytes` | 4 MB | Checked before the body is buffered and *after* `requireAdmin`, so a refused caller cannot make the process allocate. |
+| Limit                                | Default    | Why                                                                                                                                                                                                              |
+| ------------------------------------ | ---------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `ModelProviderConfig.timeoutMs`      | 60s        | Per model call.                                                                                                                                                                                                  |
+| `ViewServerConfig.composeDeadlineMs` | 45s        | Wall clock across the whole request — planning _and_ execution. Reported on the envelope and on `RUN_STARTED` so a client can derive its timeout. Refine and reopen draw from it too.                            |
+| `ViewServerConfig.planDeadlineMs`    | 40s        | Wall clock across the planning phase, every repair attempt included. Clamped to sit inside `composeDeadlineMs`.                                                                                                  |
+| Prompt length                        | 2000 chars | Rejected before the provider is called, so an oversized prompt costs nothing.                                                                                                                                    |
+| `maxConcurrentRequests`              | 6          | A twelve-capability plan otherwise opened twelve simultaneous connections to your own API.                                                                                                                       |
+| `maxPagesPerRequest`                 | 10         | Upstream calls one request may make while following pages. A walk stopped here with pages to come reports `moreAvailable`, and `truncated` when the plan's ask was not met.                                      |
+| `maxChainedValues`                   | 200        | Distinct values one request may take from another's rows through a `valuesFrom` filter. Above it the dependent request is refused with `CHAIN_TOO_WIDE` rather than sent with a filter the upstream cannot hold. |
+| `contractTokenBudget`                | 25,000     | Approximate tokens of planning contract past which a publish reports itself over budget, with the levers named. A warning; nothing is refused.                                                                   |
+| `contractTokenCeiling`               | none       | Set it to refuse such a publish outright, before anything is persisted. No default, because a publish that starts refusing a catalog you have been serving is worse than the cost you already have.              |
+| `maxBodyBytes`                       | 4 MB       | Checked before the body is buffered and _after_ `requireAdmin`, so a refused caller cannot make the process allocate.                                                                                            |
 
 ---
 
@@ -508,11 +523,11 @@ manifest.
 ### What the decisions file actually is
 
 You decide, field by field, what a visitor may read. Not "connect the API" —
-each capability names its approved output fields, which arguments a *plan* may
-set, and which arguments *you* inject from the session:
+each capability names its approved output fields, which arguments a _plan_ may
+set, and which arguments _you_ inject from the session:
 
 - `approvedVisitorArguments` — the plan may set these.
-- `approvedInputFields` — *which parts* of those arguments a plan may set,
+- `approvedInputFields` — _which parts_ of those arguments a plan may set,
   keyed by dotted input path (`"where.publishedAt"`). Optional; omit it and the
   whole argument is approved.
 
@@ -532,7 +547,8 @@ set, and which arguments *you* inject from the session:
   be written completely. A path that matches nothing, or that prunes a required
   field, refuses the compile; an unpruned argument over 8KB compiles with a
   warning naming its candidates.
-- `orderingArgument` — how *your* API spells a sort, when its schema cannot say.
+
+- `orderingArgument` — how _your_ API spells a sort, when its schema cannot say.
   Optional, and only needed for one specific shape: an ordering argument typed
   as a bare string.
 
@@ -565,12 +581,12 @@ set, and which arguments *you* inject from the session:
 
   No spelling is built in. Two widely-used CMSes disagree about this one, so a
   default would be silently wrong for one of them — and guessing from an
-  argument's *name* is the same class of false advertisement the rest of this
+  argument's _name_ is the same class of false advertisement the rest of this
   file exists to avoid.
 
   Declaring an argument means the plan may no longer set it, so drop it from
   `approvedVisitorArguments` — the compile refuses the overlap and says so.
-  Ordering that the schema *does* type (an enum, an input object) needs nothing
+  Ordering that the schema _does_ type (an enum, an input object) needs nothing
   here: approve that argument normally and the model is offered its real values.
 
   Two things follow at run time. A sort that reaches the source lets your plan's
@@ -583,6 +599,7 @@ set, and which arguments *you* inject from the session:
   Without a declaration, nothing changes: sorting applies to the fetched page,
   the result is marked `narrowedAfterFetch`, and a capability that can be sorted
   with no way to send the sort compiles with a warning that names this field.
+
 - `identityArguments` — you inject these from the session; the model never
   sees or sets them.
 - `approvedOutputFields` — the generated operation selects **only** these. An
@@ -620,7 +637,7 @@ npx @renderyes/catalog-review
   proxies an allowlist of `/api` calls **server-side**,
   attaching your admin token there — so the browser never holds the
   credential.
-- Publishing posts to `POST /api/catalog` on *your* host, behind *your*
+- Publishing posts to `POST /api/catalog` on _your_ host, behind _your_
   `requireAdmin`. If the review UI cannot reach your host, it is a proxy in
   front of nothing: "connection refused" means your host is not running.
 
@@ -651,8 +668,8 @@ OpenAPI description takes the same four through
 also be named as an action and bound without code — see "Actions the service
 runs" in `INTEGRATION.md`.
 
-> **A note on names.** *Inventory* is the machine's reading of your schema:
-> what could be offered, hash-locked, not yours to edit. *Decisions* is yours:
+> **A note on names.** _Inventory_ is the machine's reading of your schema:
+> what could be offered, hash-locked, not yours to edit. _Decisions_ is yours:
 > what a visitor may actually read. The CLI, the flags, the file names and the
 > library symbols all use those two words. The JSON field names inside the files
 > (`reviewSourceHash`, `approvedOutputFields`) still say "approved", because
@@ -670,9 +687,9 @@ import {
 // Throws immediately on a fieldName the schema lacks, so a schema rename
 // fails here — with the field's name — not at compose time as a refusal.
 const draft = createGraphQlCatalogInventory({
-  schema: typeDefs,                       // SDL text or introspection JSON
+  schema: typeDefs, // SDL text or introspection JSON
   catalog: {
-    id: "bharat-times",                      // THE catalogId everything keys on
+    id: "bharat-times", // THE catalogId everything keys on
     version: "1.0.0",
     description: "Published content of The Bharat Times.",
   },
@@ -683,8 +700,8 @@ const draft = createGraphQlCatalogInventory({
   },
   queries: [
     {
-      fieldName: "Posts",                 // the schema's root field
-      capabilityId: "bharat-times.posts.list",  // your stable name for it
+      fieldName: "Posts", // the schema's root field
+      capabilityId: "bharat-times.posts.list", // your stable name for it
       // Planner-facing prose. The model reads this to choose a capability —
       // write it like documentation, not like a variable name.
       purpose:
@@ -694,7 +711,7 @@ const draft = createGraphQlCatalogInventory({
         "sort by publishedAt.",
       dataTypeId: "Article",
       dataTypeDescription: "One published news article.",
-      resultShape: "collection",          // collection | entity | metric | …
+      resultShape: "collection", // collection | entity | metric | …
       // Payload wraps every list in { docs, totalDocs, hasNextPage }. Declare it
       // once and every path below is row-relative: "title", not "docs.title".
       listEnvelope: {
@@ -748,8 +765,26 @@ const draft = createGraphQlCatalogInventory({
 > allowance. An aggregate over rows a plan asked for outright — the top 10 —
 > is legitimate and still works.
 
-```js
+> **Pages are followed when the binding says how.** An OpenAPI operation's
+> review can declare `paging` — `offset`, `page` or `cursor`, with the
+> parameter names, the rows' envelope path and a "has more" flag — and the
+> inventory hints at parameters and response fields that look like paging.
+> The runtime then walks pages until the plan's `limit`, else the
+> capability's row ceiling, is in hand, within `maxPagesPerRequest` calls. A
+> Relay connection is walked through `after` and `endCursor` with no
+> declaration. The page parameters are the runtime's: approve them as
+> visitor parameters and the runtime's value still wins.
 
+> **One request's rows can narrow the next.** A filter condition may say
+> `{ field, operator: "in", valuesFrom: { requestId, field } }` instead of a
+> value. The executor runs the source request first, takes the distinct
+> values of that field from its rows, and runs the dependent request with
+> them, so "orders for the customers in region X" is two requests and the
+> plan never carries an id. A source that failed fails the dependent with
+> `CHAIN_INPUT_FAILED`; a source that was cut short marks the dependent
+> `truncated`; no matching value is an empty result with no upstream call.
+
+```js
 // ── 2 + 3. APPROVE and COMPILE: what you accept ─────────────────────
 // The compile re-hashes the schema and the draft and refuses on any drift.
 // In a boot-time publish all three hashes are seconds apart, so drift here
@@ -764,14 +799,25 @@ const compiled = compileApprovedGraphQlCatalog(typeDefs, draft, {
       // than approved; `where`, `draft` and `trash` are not approved at all.
       approvedVisitorArguments: ["limit", "page"],
       // How Payload spells an ordering — "-publishedAt" is newest first.
-      orderingArgument: { name: "sort", ascending: "{field}", descending: "-{field}", separator: "," },
-      identityArguments: {},              // e.g. { subscriberId: "userId" }
+      orderingArgument: {
+        name: "sort",
+        ascending: "{field}",
+        descending: "-{field}",
+        separator: ",",
+      },
+      identityArguments: {}, // e.g. { subscriberId: "userId" }
       approvedOutputFields: [
-        "id", "title", "slug", "publishedAt", "meta.description", "heroImage.url", "categories.title",
+        "id",
+        "title",
+        "slug",
+        "publishedAt",
+        "meta.description",
+        "heroImage.url",
+        "categories.title",
       ],
-      requiredOutputFields: ["id", "title"],           // always selected
+      requiredOutputFields: ["id", "title"], // always selected
       policy: {
-        authentication: "public",         // or "session"
+        authentication: "public", // or "session"
         requiredPermissions: [],
         maximumRows: 25,
         timeoutMs: 10_000,
@@ -788,11 +834,13 @@ const compiled = compileApprovedGraphQlCatalog(typeDefs, draft, {
 const published = await viewServer.publishReviewedCatalog({
   bindingKind: "graphql",
   catalog: compiled.catalog,
-  bindings: Object.fromEntries(compiled.bindings),   // wire shape is a record, not a Map
+  bindings: Object.fromEntries(compiled.bindings), // wire shape is a record, not a Map
   schema: typeDefs,
-  endpoint: `${UPSTREAM_ORIGIN}/graphql`,            // must be in allowedUpstreamOrigins
+  endpoint: `${UPSTREAM_ORIGIN}/graphql`, // must be in allowedUpstreamOrigins
 });
-console.log(`catalog published: ${published.catalogId} (${published.capabilityCount} capabilities)`);
+console.log(
+  `catalog published: ${published.catalogId} (${published.capabilityCount} capabilities)`,
+);
 ```
 
 Log that summary at boot. `capabilityCount` and `executableCapabilityCount`
@@ -806,11 +854,11 @@ costs, and `contractCost.facets` says what each `supports` facet contributes if
 you stop advertising it. Synthetic catalog measurements show these approximate
 effects:
 
-| lever | what it returns |
-|---|---|
-| stop advertising `filterFields` where it isn't needed | ~73% of the contract |
-| halve the capability count | ~50% (the cost is linear, ~4,800 bytes each) |
-| cut a projection from 12 fields to 4 | ~17% |
+| lever                                                 | what it returns                              |
+| ----------------------------------------------------- | -------------------------------------------- |
+| stop advertising `filterFields` where it isn't needed | ~73% of the contract                         |
+| halve the capability count                            | ~50% (the cost is linear, ~4,800 bytes each) |
+| cut a projection from 12 fields to 4                  | ~17%                                         |
 
 The filter vocabulary dominates because its operator grammar is carried once per
 nesting level the model may author, per capability. Projected field count has a
@@ -867,7 +915,7 @@ Run all of this at boot, in the same module that mounts
 
 ### Verify before you trust it
 
-Publishing validates the *shape* of a catalog, not whether your upstream will
+Publishing validates the _shape_ of a catalog, not whether your upstream will
 serve it. A schema can declare an argument optional and require it in the
 resolver, and that field then fails every row at compose time. One call
 settles it:
@@ -881,19 +929,19 @@ curl -s -X POST "http://127.0.0.1:4000/api/catalog/probe" \
 ```
 
 **Both credentials, not just the admin one.** The route is admin-gated, and
-that is not the whole story: the probe *executes* your capabilities, and any
+that is not the whole story: the probe _executes_ your capabilities, and any
 that declare `authentication: "session"` need the request to also carry whatever
 your own `resolveSession` reads — a signed cookie, a bearer token, a header
 your app already uses. RenderYes never inspects it and has no opinion on its
 shape, so there is no header to copy from here; send what a visitor request
-sends. Admin authorizes the probe; the session is what it probes *with*, and
+sends. Admin authorizes the probe; the session is what it probes _with_, and
 what your upstream actually sees. Add `"checkUpstreamCredential": false` to the
 body to check shape without executing — useful in CI, where you have an admin
 token and no visitor.
 
 Each capability comes back `ok`, `failed` with the upstream's own reason, or
 `skipped` when it needs parameters the probe will not invent. A capability
-whose parameters are *all* optional is never skipped — there is nothing to
+whose parameters are _all_ optional is never skipped — there is nothing to
 refuse to invent — so if such a capability fails, the entry says it probed
 without them and names which. Worth wiring into the same boot script, after
 the publishes.
@@ -964,7 +1012,7 @@ function Root() {
     <ViewProvider
       config={{
         serviceUrl,
-        catalogId: "bharat-times",    // must equal the published capability catalog id
+        catalogId: "bharat-times", // must equal the published capability catalog id
         components,
         renderMode: "host",
       }}
@@ -995,15 +1043,15 @@ function Root() {
 ### `catalogId` must match
 
 `catalogId` must equal the `id` of the capability catalog you published. A
-value that merely *looks* right — the site's own id, a slug — resolves no
+value that merely _looks_ right — the site's own id, a slug — resolves no
 components and composes nothing, with no error to say why.
 
 ### `renderMode`: where views render
 
-| Mode | Where views render | When |
-|---|---|---|
-| `"isolated"` (default) | Inside a Shadow DOM boundary | A third-party or embedded widget, or any host that has not registered first-party components sharing its design system. Host CSS cannot break it and its styles cannot leak onto the page. |
-| `"host"` | Directly in the host page's DOM | Your registered components are trusted first-party code meant to look native to the site. |
+| Mode                   | Where views render              | When                                                                                                                                                                                       |
+| ---------------------- | ------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `"isolated"` (default) | Inside a Shadow DOM boundary    | A third-party or embedded widget, or any host that has not registered first-party components sharing its design system. Host CSS cannot break it and its styles cannot leak onto the page. |
+| `"host"`               | Directly in the host page's DOM | Your registered components are trusted first-party code meant to look native to the site.                                                                                                  |
 
 In `"host"` mode a registered component renders with **your own** Tailwind
 classes, design tokens, dark mode, and responsive rules applying exactly as they
@@ -1079,10 +1127,12 @@ in-memory auth store wires it here — and **refreshes it inside the hook**:
 
 ```js
 // Wrong whenever the token expires: sends whatever was last written.
-getAuthHeaders: () => ({ authorization: `Bearer ${localStorage.getItem("access_token")}` })
+getAuthHeaders: () => ({
+  authorization: `Bearer ${localStorage.getItem("access_token")}`,
+});
 
 // Right: the same refresh your own transport performs.
-getAuthHeaders: async () => ({ authorization: `Bearer ${await auth.getValidToken()}` })
+getAuthHeaders: async () => ({ authorization: `Bearer ${await auth.getValidToken()}` });
 ```
 
 An SPA that renews its token inside an Apollo link or axios interceptor renews
@@ -1103,7 +1153,7 @@ type names, so it works against any approved catalog on day one.
 
 Two of them take `entity`, and both are worth registering: `createDetailPanel`
 shows scalars as rows and each nested object as its own titled group, while
-`createRecordWithLines` additionally renders arrays *inside* the record as
+`createRecordWithLines` additionally renders arrays _inside_ the record as
 tables — an order with line items, an invoice with charges. Register both and
 let the planner choose.
 
@@ -1117,7 +1167,11 @@ import {
   createDetailPanel,
   createRecordWithLines,
 } from "@renderyes/starter-catalog";
-import { createBarChart, createDonutChart, createLineChart } from "@renderyes/starter-catalog/charts";
+import {
+  createBarChart,
+  createDonutChart,
+  createLineChart,
+} from "@renderyes/starter-catalog/charts";
 
 // Host-owned links: the model never sees or influences these URLs. A row with
 // a slug is an article and clicks through to it; rows without one stay inert.
@@ -1204,8 +1258,16 @@ export const spec = defineView({
   },
 });
 
-export default function PuzzleList({ heading, puzzles, state, errorMessage, sources, completeness }) {
-  if (state === "error") return <p role="alert">{errorMessage ?? "Could not load the puzzles."}</p>;
+export default function PuzzleList({
+  heading,
+  puzzles,
+  state,
+  errorMessage,
+  sources,
+  completeness,
+}) {
+  if (state === "error")
+    return <p role="alert">{errorMessage ?? "Could not load the puzzles."}</p>;
   if (!Array.isArray(puzzles)) return <p role="status">Loading…</p>;
   // …
 }
@@ -1239,10 +1301,10 @@ whichever one the data lands in.
 
 **Every bespoke component exists twice, under the same `id`.**
 
-| Half | Package | Purpose |
-|---|---|---|
-| **Browser** | `defineHostComponent` / `defineView` from `@renderyes/react`, with a real React `component` | This is what **renders** |
-| **Server** | `defineComponent` from `@renderyes/site-sdk` — definition only, no React | This is what the **planner reads** |
+| Half        | Package                                                                                     | Purpose                            |
+| ----------- | ------------------------------------------------------------------------------------------- | ---------------------------------- |
+| **Browser** | `defineHostComponent` / `defineView` from `@renderyes/react`, with a real React `component` | This is what **renders**           |
+| **Server**  | `defineComponent` from `@renderyes/site-sdk` — definition only, no React                    | This is what the **planner reads** |
 
 The planner only ever sees what `publishUiCatalog` published. **A React
 component registered in the browser with no server-side twin is simply never
@@ -1258,14 +1320,17 @@ The same `id`, `version`, `description`, `props`, and `dataSlots`, plus a
 import { defineComponent, defineProps, field } from "@renderyes/site-sdk";
 
 const storyListDefinition = defineComponent({
-  id: "BharatTimesStoryList",   // ← identical to the browser's id
+  id: "BharatTimesStoryList", // ← identical to the browser's id
   version: "1.0.0",
   description:
     "Editorial story list for published Bharat Times articles. Prefer it when the " +
     "visitor asks to browse, scan, or compare several news stories; it presents " +
     "headlines, sections, summaries, and publication dates in the paper's house style.",
   props: defineProps({ heading: field.string({ default: "From The Bharat Times" }) }),
-  renderer: { component: "BharatTimesStoryList", props: { stories: { path: "/stories" } } },
+  renderer: {
+    component: "BharatTimesStoryList",
+    props: { stories: { path: "/stories" } },
+  },
   dataSlots: {
     stories: { accepts: [{ dataTypeId: "Article", shapes: ["collection"] }] },
   },
@@ -1279,9 +1344,16 @@ on the server. Charts split one step further — see the recharts callout in §3
 ```js
 // renderyes-service.mjs
 import {
-  createMetricCard, createDataTable, createCardGrid, createItemList, createDetailPanel,
-  createRecordWithLines, createMediaGallery,
-  createBarChartDefinition, createDonutChartDefinition, createLineChartDefinition,
+  createMetricCard,
+  createDataTable,
+  createCardGrid,
+  createItemList,
+  createDetailPanel,
+  createRecordWithLines,
+  createMediaGallery,
+  createBarChartDefinition,
+  createDonutChartDefinition,
+  createLineChartDefinition,
 } from "@renderyes/starter-catalog";
 
 const componentDefinitions = [
@@ -1292,10 +1364,10 @@ const componentDefinitions = [
   createMediaGallery().definition,
   createDetailPanel().definition,
   createRecordWithLines().definition,
-  createBarChartDefinition(),          // recharts-free
+  createBarChartDefinition(), // recharts-free
   createDonutChartDefinition(),
   createLineChartDefinition(),
-  bookCardsDefinition,               // your bespoke twins
+  bookCardsDefinition, // your bespoke twins
   ordersViewDefinition,
 ];
 ```
@@ -1328,9 +1400,17 @@ visible surface came from:
 function TransactionTable({ rows }) {
   const { refine } = useViewCompose();
   return (
-    <th onClick={() => refine([
-      { kind: "setSort", requestId: "r1", sort: [{ field: "amount", direction: "desc" }] },
-    ])}>
+    <th
+      onClick={() =>
+        refine([
+          {
+            kind: "setSort",
+            requestId: "r1",
+            sort: [{ field: "amount", direction: "desc" }],
+          },
+        ])
+      }
+    >
       Amount
     </th>
   );
@@ -1374,21 +1454,21 @@ npx --package @renderyes/generate renderyes-generate component \
 means **either** `--export <review-export.json>` **or** `--schema` with
 `--decisions`. Without one of those it exits 2 with the usage string.
 
-| Flag | Notes |
-|---|---|
-| `--capability <id>` | Required. The approved capability the component will render. |
-| `--export <file>` | A review export bundle — the simplest contract input. |
-| `--schema <f> --decisions <f>` | The alternative. Add `--inventory <f>` (strongly recommended, see the gotcha below), or `--catalog-id <id>` with optional `--source-label`, `--queries a,b`, `--depth <n>`, `--scalars <file>` to reconstruct an inventory. |
-| `--host-dir <dir>` | Root of your project (default: cwd). What it reads your style corpus and existing components from. |
-| `--style <file>` | Explicit style-corpus files, repeatable. Replaces detection. |
-| `--convention auto\|folder\|listed` | Default `auto`: `folder` if it finds `*.view.*` files, `listed` if it finds inline `defineHostComponent` blocks. |
-| `--id <ComponentId>` | Default: derived from the data type. Refuses outright if a component with that id is already registered — regenerating would silently shadow the reviewed one. |
-| `--provider openai\|gemini\|mock` | Default `openai`. `--mock-file <f>` (a JSON array of scripted envelopes) is required with `mock`. |
-| `--model`, `--api-key-env`, `--base-url` | Provider overrides. |
-| `--timeout <seconds>` | Default **480**. Not a typo: the provider's own 60s default was sized for planner calls, and drafting a whole component takes minutes. |
-| `--rounds <n>` | Repair rounds after the first draft. Default 2. |
-| `--out <dir>` | Write artifacts to this directory. Without it, output goes to stdout. |
-| `--write` | Allow `--out` to overwrite existing files. |
+| Flag                                     | Notes                                                                                                                                                                                                                       |
+| ---------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `--capability <id>`                      | Required. The approved capability the component will render.                                                                                                                                                                |
+| `--export <file>`                        | A review export bundle — the simplest contract input.                                                                                                                                                                       |
+| `--schema <f> --decisions <f>`           | The alternative. Add `--inventory <f>` (strongly recommended, see the gotcha below), or `--catalog-id <id>` with optional `--source-label`, `--queries a,b`, `--depth <n>`, `--scalars <file>` to reconstruct an inventory. |
+| `--host-dir <dir>`                       | Root of your project (default: cwd). What it reads your style corpus and existing components from.                                                                                                                          |
+| `--style <file>`                         | Explicit style-corpus files, repeatable. Replaces detection.                                                                                                                                                                |
+| `--convention auto\|folder\|listed`      | Default `auto`: `folder` if it finds `*.view.*` files, `listed` if it finds inline `defineHostComponent` blocks.                                                                                                            |
+| `--id <ComponentId>`                     | Default: derived from the data type. Refuses outright if a component with that id is already registered — regenerating would silently shadow the reviewed one.                                                              |
+| `--provider openai\|gemini\|mock`        | Default `openai`. `--mock-file <f>` (a JSON array of scripted envelopes) is required with `mock`.                                                                                                                           |
+| `--model`, `--api-key-env`, `--base-url` | Provider overrides.                                                                                                                                                                                                         |
+| `--timeout <seconds>`                    | Default **480**. Not a typo: the provider's own 60s default was sized for planner calls, and drafting a whole component takes minutes.                                                                                      |
+| `--rounds <n>`                           | Repair rounds after the first draft. Default 2.                                                                                                                                                                             |
+| `--out <dir>`                            | Write artifacts to this directory. Without it, output goes to stdout.                                                                                                                                                       |
+| `--write`                                | Allow `--out` to overwrite existing files.                                                                                                                                                                                  |
 
 Exit codes: **0** generated and every check passed · **1** artifacts emitted
 but verification is failing (read the report) · **2** usage error or refusal,
@@ -1406,14 +1486,14 @@ nothing generated.
 
 ### What it emits
 
-| Artifact | Notes |
-|---|---|
-| `<ComponentId>.view.tsx` / `.jsx` | The component file. |
-| `verification-report.md` | Each mechanical check, pass or fail, with detail. |
-| `preview.html` | The **ready / empty / error / truncated** states rendered under your own stylesheet, self-contained. Open it in a browser; reviewing states must never require building a page. |
-| `sample-rows.json` | The synthesized rows the preview used. |
-| `<ComponentId>.component.mjs` | The server-side twin — **`listed` convention only**. Derived from the client spec, never model-written, which is what makes twin drift structurally impossible. |
-| `registration.patch` | Both registrations as a patch — **`listed` convention only, and only when it finds your `defineHostComponent` registration file.** Otherwise the report says so and no patch is emitted. |
+| Artifact                          | Notes                                                                                                                                                                                    |
+| --------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `<ComponentId>.view.tsx` / `.jsx` | The component file.                                                                                                                                                                      |
+| `verification-report.md`          | Each mechanical check, pass or fail, with detail.                                                                                                                                        |
+| `preview.html`                    | The **ready / empty / error / truncated** states rendered under your own stylesheet, self-contained. Open it in a browser; reviewing states must never require building a page.          |
+| `sample-rows.json`                | The synthesized rows the preview used.                                                                                                                                                   |
+| `<ComponentId>.component.mjs`     | The server-side twin — **`listed` convention only**. Derived from the client spec, never model-written, which is what makes twin drift structurally impossible.                          |
+| `registration.patch`              | Both registrations as a patch — **`listed` convention only, and only when it finds your `defineHostComponent` registration file.** Otherwise the report says so and no patch is emitted. |
 
 Six mechanical checks gate the result: **esbuild-parse** (it compiles),
 **define-host-component** (the spec registers), **twin-equality** (the derived
@@ -1448,7 +1528,7 @@ Two fixes, in order of preference:
 Note the same reconstruction also renames the capability, so
 `--capability bharat-times.posts.list` will not be found in a reconstructed
 contract — it would be `graphql.Posts`. The error lists the approved
-capability ids it *did* find, which is the tell.
+capability ids it _did_ find, which is the tell.
 
 ---
 
@@ -1544,21 +1624,22 @@ const viewServer = createViewServer({
     hasPermission: (s, p) => s.permissions?.has(p) ?? false,
     getSessionValue: (s, k) => s?.[k],
   },
-  allowedUpstreamOrigins: ["http://127.0.0.1:4000"],   // fails closed
-  resolveViewOwner: (s) => s.userId,                   // refine/save/pin need it
-  graphql: {                                           // GraphQL catalogs only
+  allowedUpstreamOrigins: ["http://127.0.0.1:4000"], // fails closed
+  resolveViewOwner: (s) => s.userId, // refine/save/pin need it
+  graphql: {
+    // GraphQL catalogs only
     resolveHeaders: () => ({}),
     resolveProvenance: ({ sourceId }) => ({ sources: [{ sourceId }] }),
   },
 });
 
 const handler = createViewHttpHandler(viewServer, {
-  requireAdmin: (request) => yourTimingSafeCheck(request),   // no default
+  requireAdmin: (request) => yourTimingSafeCheck(request), // no default
 });
 
-await viewServer.publishReviewedCatalog(/* … */);   // async — await it
-await viewServer.publishUiCatalog(/* … */);         // async — await it
-await viewServer.restorePublishedCatalogs();        // before listen()
+await viewServer.publishReviewedCatalog(/* … */); // async — await it
+await viewServer.publishUiCatalog(/* … */); // async — await it
+await viewServer.restorePublishedCatalogs(); // before listen()
 
 const api = toNodeHandler(handler);
 createServer((req, res) =>
@@ -1573,9 +1654,11 @@ import { createDataTable, createMetricCard } from "@renderyes/starter-catalog";
 
 const components = [createDataTable({ searchable: true }), createMetricCard()];
 
-<ViewProvider config={{ serviceUrl: "", catalogId: "bharat-times", components, renderMode: "host" }}>
+<ViewProvider
+  config={{ serviceUrl: "", catalogId: "bharat-times", components, renderMode: "host" }}
+>
   <ViewWorkspace suggestions={["Show me the latest stories"]} />
-</ViewProvider>
+</ViewProvider>;
 ```
 
 ---

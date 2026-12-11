@@ -847,7 +847,11 @@ function validateCandidate(
         message: `Data request ${request.requestId} is not bound to a component`,
       });
     }
-    const query = validateDataRequestQuery(input.plannerManifest, request);
+    const query = validateDataRequestQuery(
+      input.plannerManifest,
+      request,
+      candidate.dataRequests,
+    );
     if (!query.ok) {
       issues.push(
         ...query.issues.map((issue) => ({

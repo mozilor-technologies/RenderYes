@@ -614,9 +614,7 @@ export const GraphQlCatalogDecisionsSchema = z.strictObject({
    * host could see in the review UI was a field they could not approve — the
    * stricter-looking path was the unusable one.
    */
-  semanticTypeOverrides: z
-    .record(z.string().min(1), z.string().min(1))
-    .optional(),
+  semanticTypeOverrides: z.record(z.string().min(1), z.string().min(1)).optional(),
 });
 
 export type GraphQlQueryDecisions = z.infer<typeof GraphQlQueryDecisionsSchema>;
@@ -787,8 +785,6 @@ export interface ExecuteApprovedGraphQlRequestOptions {
 function isRecord(value: unknown): value is UnknownRecord {
   return Boolean(value) && typeof value === "object" && !Array.isArray(value);
 }
-
-
 
 function introspectionPayload(input: UnknownRecord): UnknownRecord | undefined {
   if (isRecord(input.__schema)) return input;
@@ -1113,9 +1109,7 @@ function rowEnvelopeOf(binding: {
       ...(envelope.hasNextPageField
         ? { hasNextPageField: envelope.hasNextPageField }
         : {}),
-      ...(envelope.totalCountField
-        ? { totalCountField: envelope.totalCountField }
-        : {}),
+      ...(envelope.totalCountField ? { totalCountField: envelope.totalCountField } : {}),
       ...(envelope.pageSizeArgument
         ? { pageSizeArgumentName: envelope.pageSizeArgument }
         : {}),
@@ -1508,7 +1502,11 @@ function discoverOutputFields(
         const path = prefix ? `${prefix}.${field.name}` : field.name;
         const entry = byPath.get(path);
         if (entry) entry.declaredBy.push(implementation.name);
-        else byPath.set(path, { type: field.type.toString(), declaredBy: [implementation.name] });
+        else
+          byPath.set(path, {
+            type: field.type.toString(),
+            declaredBy: [implementation.name],
+          });
       }
     }
     for (const [path, entry] of byPath) {
@@ -1659,7 +1657,10 @@ const GROUPED_EXCLUSION_REASONS: ReadonlySet<GraphQlFieldExclusion["reason"]> = 
 function discoveryIssuesFrom(
   exclusions: readonly GraphQlFieldExclusion[],
 ): GraphQlDiscoveryIssue[] {
-  const grouped = new Map<string, { paths: string[]; exclusion: GraphQlFieldExclusion }>();
+  const grouped = new Map<
+    string,
+    { paths: string[]; exclusion: GraphQlFieldExclusion }
+  >();
   const issues: GraphQlDiscoveryIssue[] = [];
 
   for (const exclusion of exclusions) {
@@ -1793,8 +1794,7 @@ export function listGraphQlQueries(
     if (supportedRoot) {
       const siblingNames = Object.keys(queryType.getFields());
       const aggregateSibling = siblingNames.find(
-        (name) =>
-          name === `${field.name}_aggregate` || name === `${field.name}Aggregate`,
+        (name) => name === `${field.name}_aggregate` || name === `${field.name}Aggregate`,
       );
       if (aggregateSibling) {
         issues.push({
@@ -2066,27 +2066,29 @@ export function compileCuratedGraphQlCatalog(
       });
       return [];
     }
-    return [{
-      fieldName: query.fieldName,
-      capabilityId: `graphql.${query.fieldName}`,
-      purpose:
-        query.description ?? `Retrieve ${query.fieldName} from the host GraphQL API.`,
-      dataTypeId: query.fieldName,
-      dataTypeDescription: `Data returned by the curated GraphQL query ${query.coordinate}.`,
-      resultShape: query.suggestedResultShape,
-      ...(fields.some((field) => field.path === "id") ? { matchKey: "id" } : {}),
-      fields: Object.fromEntries(
-        fields.map((field) => [
-          field.path,
-          {
-            label: field.label,
-            ...(field.description ? { description: field.description } : {}),
-            semanticType: field.semanticType,
-          },
-        ]),
-      ),
-      scalarMappings,
-    }];
+    return [
+      {
+        fieldName: query.fieldName,
+        capabilityId: `graphql.${query.fieldName}`,
+        purpose:
+          query.description ?? `Retrieve ${query.fieldName} from the host GraphQL API.`,
+        dataTypeId: query.fieldName,
+        dataTypeDescription: `Data returned by the curated GraphQL query ${query.coordinate}.`,
+        resultShape: query.suggestedResultShape,
+        ...(fields.some((field) => field.path === "id") ? { matchKey: "id" } : {}),
+        fields: Object.fromEntries(
+          fields.map((field) => [
+            field.path,
+            {
+              label: field.label,
+              ...(field.description ? { description: field.description } : {}),
+              semanticType: field.semanticType,
+            },
+          ]),
+        ),
+        scalarMappings,
+      },
+    ];
   });
 
   if (selections.length === 0) {
@@ -2116,34 +2118,36 @@ export function compileCuratedGraphQlCatalog(
       const approvedFields = query.outputFields
         .filter((field) => field.semanticType !== "unknown")
         .map((field) => field.path);
-      return [{
-        capabilityId: selection.capabilityId,
-        approvedVisitorArguments: query.arguments.map((argument) => argument.name),
-        identityArguments: {},
-        approvedOutputFields: approvedFields,
-        requiredOutputFields: approvedFields.includes("id") ? ["id"] : [],
-        policy: {
-          authentication: options.policy.authentication,
-          ...(options.policy.requiredPermissions?.length
-            ? { requiredPermissions: [...options.policy.requiredPermissions] }
-            : {}),
-          maximumRows: options.policy.maximumRows,
-          ...(options.policy.maximumPageSize !== undefined
-            ? { maximumPageSize: options.policy.maximumPageSize }
-            : {}),
-          timeoutMs: options.policy.timeoutMs,
-          ...(options.policy.cacheTtlSeconds !== undefined
-            ? { cacheTtlSeconds: options.policy.cacheTtlSeconds }
-            : {}),
+      return [
+        {
+          capabilityId: selection.capabilityId,
+          approvedVisitorArguments: query.arguments.map((argument) => argument.name),
+          identityArguments: {},
+          approvedOutputFields: approvedFields,
+          requiredOutputFields: approvedFields.includes("id") ? ["id"] : [],
+          policy: {
+            authentication: options.policy.authentication,
+            ...(options.policy.requiredPermissions?.length
+              ? { requiredPermissions: [...options.policy.requiredPermissions] }
+              : {}),
+            maximumRows: options.policy.maximumRows,
+            ...(options.policy.maximumPageSize !== undefined
+              ? { maximumPageSize: options.policy.maximumPageSize }
+              : {}),
+            timeoutMs: options.policy.timeoutMs,
+            ...(options.policy.cacheTtlSeconds !== undefined
+              ? { cacheTtlSeconds: options.policy.cacheTtlSeconds }
+              : {}),
+          },
+          limits: {
+            maximumSelectionDepth,
+            maximumSelectedFields,
+            ...(options.policy.freshnessMaximumAgeSeconds !== undefined
+              ? { freshnessMaximumAgeSeconds: options.policy.freshnessMaximumAgeSeconds }
+              : {}),
+          },
         },
-        limits: {
-          maximumSelectionDepth,
-          maximumSelectedFields,
-          ...(options.policy.freshnessMaximumAgeSeconds !== undefined
-            ? { freshnessMaximumAgeSeconds: options.policy.freshnessMaximumAgeSeconds }
-            : {}),
-        },
-      }];
+      ];
     }),
   };
   const compiled = compileApprovedGraphQlCatalog(options.schema, inventory, decisions);
@@ -2151,10 +2155,10 @@ export function compileCuratedGraphQlCatalog(
   const excludedUnknownFields = decided
     .filter((query) => includedFieldNames.has(query.fieldName))
     .flatMap((query) =>
-    query.outputFields
-      .filter((field) => field.semanticType === "unknown")
-      .map((field) => ({ query, field })),
-  );
+      query.outputFields
+        .filter((field) => field.semanticType === "unknown")
+        .map((field) => ({ query, field })),
+    );
   return {
     ...compiled,
     issues: [
@@ -2490,7 +2494,9 @@ function inputTypeJsonSchema(
     if (prunedHere && !isCombinator) {
       const key = logicalPath.join(".");
       const reached = pruning!.declared.has(key);
-      const deeper = [...pruning!.declared].some((declared) => declared.startsWith(`${key}.`));
+      const deeper = [...pruning!.declared].some((declared) =>
+        declared.startsWith(`${key}.`),
+      );
       if (reached) pruning!.used.add(key);
       // An approved path names a field, and a field arrives with its shape.
       // Payload wraps every column in an operator object — `sectionSlug:
@@ -2645,14 +2651,21 @@ function argumentJsonSchema(
   pruning?: InputWalkContext["pruning"],
   definitions?: Map<string, JsonSchema>,
 ): JsonSchema {
-  const schema = inputTypeJsonSchema(type, mappings, [], true, DEFAULT_MAX_INPUT_RECURSION, {
-    path: [argumentName],
-    logicalPath: [argumentName],
-    ...(trimmed ? { trimmed } : {}),
-    ...(enumExclusions ? { enumExclusions } : {}),
-    ...(pruning ? { pruning } : {}),
-    ...(definitions ? { definitions, referenced: new Set<string>() } : {}),
-  });
+  const schema = inputTypeJsonSchema(
+    type,
+    mappings,
+    [],
+    true,
+    DEFAULT_MAX_INPUT_RECURSION,
+    {
+      path: [argumentName],
+      logicalPath: [argumentName],
+      ...(trimmed ? { trimmed } : {}),
+      ...(enumExclusions ? { enumExclusions } : {}),
+      ...(pruning ? { pruning } : {}),
+      ...(definitions ? { definitions, referenced: new Set<string>() } : {}),
+    },
+  );
   if (!schema) {
     throw new Error(
       `GraphQL argument "${argumentName}" of type "${type.toString()}" cannot be expressed as an approved input: it nests deeper than the supported input recursion depth of ${DEFAULT_MAX_INPUT_RECURSION}`,
@@ -2662,7 +2675,8 @@ function argumentJsonSchema(
   // on. A host's own description, if the schema carried one, is kept ahead of
   // this rather than replaced.
   if (isOpaqueIdentifierArgument(type)) {
-    const existing = typeof schema.description === "string" ? `${schema.description} ` : "";
+    const existing =
+      typeof schema.description === "string" ? `${schema.description} ` : "";
     return { ...schema, description: `${existing}${OPAQUE_IDENTIFIER_NOTE}` };
   }
   return schema;
@@ -2808,9 +2822,7 @@ function inputSchemaFor(
           // applies *within* an argument someone took a position on; silently
           // emptying the arguments they said nothing about would delete
           // approvals rather than narrow them.
-          arguments: new Set(
-            approvedInputFields.map((path) => path.split(".")[0]!),
-          ),
+          arguments: new Set(approvedInputFields.map((path) => path.split(".")[0]!)),
           used: new Set<string>(),
         }
       : undefined;
@@ -2856,7 +2868,9 @@ function inputSchemaFor(
       throw new Error(
         `approvedInputFields names ${unmatched
           .map((path) => `"${path}"`)
-          .join(", ")}, which match${unmatched.length === 1 ? "es" : ""} no input field ` +
+          .join(
+            ", ",
+          )}, which match${unmatched.length === 1 ? "es" : ""} no input field ` +
           `reachable from the approved arguments of "${field.name}". Paths are dotted, ` +
           `rooted at an approved argument name (e.g. "where.sectionSlug"), and skip ` +
           `self-nesting combinators like AND/OR.`,
@@ -2913,10 +2927,10 @@ function unprunedInputNotices(
   approvedVisitorArguments: readonly string[],
   approvedInputFields: readonly string[] | undefined,
 ): string[] {
-  const pruned = new Set(
-    (approvedInputFields ?? []).map((path) => path.split(".")[0]!),
-  );
-  const properties = isRecord(inputSchema.properties) ? inputSchema.properties : undefined;
+  const pruned = new Set((approvedInputFields ?? []).map((path) => path.split(".")[0]!));
+  const properties = isRecord(inputSchema.properties)
+    ? inputSchema.properties
+    : undefined;
   if (!properties) return [];
   const notices: string[] = [];
   for (const argumentName of approvedVisitorArguments) {
@@ -2986,7 +3000,9 @@ function decisionsFor(
   decisions: GraphQlCatalogDecisions,
   capabilityId: string,
 ): GraphQlQueryDecisions {
-  const matches = decisions.queries.filter((entry) => entry.capabilityId === capabilityId);
+  const matches = decisions.queries.filter(
+    (entry) => entry.capabilityId === capabilityId,
+  );
   if (matches.length !== 1) {
     throw new Error(
       `Decisions must contain exactly one selection for capability "${capabilityId}"; ` +
@@ -3063,8 +3079,9 @@ export function compileApprovedGraphQlCatalog(
   const dataTypeOwners = new Map<string, string>();
   const bindings = new Map<string, GraphQlOperationBinding>();
   const issues: GraphQlDiscoveryIssue[] = [...inventory.issues];
-  const semanticTypeOverrides = (decisions.semanticTypeOverrides ??
-    {}) as Readonly<Record<string, FieldDescriptor["semanticType"]>>;
+  const semanticTypeOverrides = (decisions.semanticTypeOverrides ?? {}) as Readonly<
+    Record<string, FieldDescriptor["semanticType"]>
+  >;
   // Collected rather than thrown on. Throwing reported one offender and hid the
   // rest, so a host resolved them one recompile at a time with no idea how many
   // were left.
@@ -3083,7 +3100,9 @@ export function compileApprovedGraphQlCatalog(
       (candidate) => candidate.capabilityId === selection.capabilityId,
     );
     if (!review)
-      throw new Error(`Review inventory is missing capability "${selection.capabilityId}"`);
+      throw new Error(
+        `Review inventory is missing capability "${selection.capabilityId}"`,
+      );
     const approved = decisionsFor(decisions, selection.capabilityId);
     // The decisions file wins when it states one: the inventory's value is discovery's
     // inference, and this is the reviewer overruling it.
@@ -3093,7 +3112,10 @@ export function compileApprovedGraphQlCatalog(
     // writes it here, so a host can set it in both places and watch the older
     // one win in silence — with no error, and a rendered view that is merely
     // the wrong kind of thing.
-    if (approved.resultShape !== undefined && approved.resultShape !== selection.resultShape) {
+    if (
+      approved.resultShape !== undefined &&
+      approved.resultShape !== selection.resultShape
+    ) {
       issues.push({
         severity: "warning",
         path: selection.capabilityId,
@@ -3206,7 +3228,8 @@ export function compileApprovedGraphQlCatalog(
     // identifier is one a reader would ever utter.
     const unknowableArguments = field.args
       .filter((argument) => {
-        if (!isNonNullType(argument.type) || argument.defaultValue !== undefined) return false;
+        if (!isNonNullType(argument.type) || argument.defaultValue !== undefined)
+          return false;
         if (!approved.approvedVisitorArguments.includes(argument.name)) return false;
         const named = getNamedType(argument.type);
         return isScalarType(named) && ["ID", "Int", "Float"].includes(named.name);
@@ -3301,7 +3324,11 @@ export function compileApprovedGraphQlCatalog(
     // before this check and then delivered one object where the runtime counts
     // rows — an invisible dead end three stages from its cause. Refuse here,
     // with the declaration that fixes it.
-    if (isListResultShape(selection.resultShape) && !envelope && !unwrapList(field.type)) {
+    if (
+      isListResultShape(selection.resultShape) &&
+      !envelope &&
+      !unwrapList(field.type)
+    ) {
       const namedReturnType = getNamedType(field.type);
       const candidates =
         isObjectType(namedReturnType) || isInterfaceType(namedReturnType)
@@ -3347,8 +3374,8 @@ export function compileApprovedGraphQlCatalog(
         mappings,
         trimmedInputPaths,
         envelope && envelope.pageSizeArgumentName
-          ? positivePageSize(approved.policy.maximumPageSize) ??
-              DEFAULT_CONNECTION_PAGE_CAP
+          ? (positivePageSize(approved.policy.maximumPageSize) ??
+              DEFAULT_CONNECTION_PAGE_CAP)
           : undefined,
         approved.excludeEnumValues,
         envelope?.pageSizeArgumentName
@@ -3401,7 +3428,9 @@ export function compileApprovedGraphQlCatalog(
     );
     approved.approvedOutputFields.forEach((path) => {
       if (fieldDescriptors[path]?.semanticType === "unknown") {
-        const candidate = review.availableOutputFields.find((entry) => entry.path === path);
+        const candidate = review.availableOutputFields.find(
+          (entry) => entry.path === path,
+        );
         semanticTypeGaps.push({
           key: `${review.coordinate}.${path}`,
           coordinate: review.coordinate,
@@ -3513,7 +3542,8 @@ export function compileApprovedGraphQlCatalog(
       approved,
     );
     const approvedFilterArgument =
-      resolvedFilter && approved.approvedVisitorArguments.includes(resolvedFilter.argument)
+      resolvedFilter &&
+      approved.approvedVisitorArguments.includes(resolvedFilter.argument)
         ? resolvedFilter.argument
         : undefined;
     const uncoveredFilterFields = (declaredSupports?.filterFields ?? []).filter(
@@ -3799,11 +3829,36 @@ function variableType(
   return argument.type.toString();
 }
 
+/** Whether the bound field accepts a cursor continuation argument. */
+function fieldTakesArgument(
+  schemaInput: GraphQlSchemaInput,
+  fieldName: string,
+  argumentName: string,
+): boolean {
+  try {
+    const schema = loadGraphQlSchema(schemaInput);
+    return queryByName(schema, fieldName).args.some(
+      (candidate) => candidate.name === argumentName,
+    );
+  } catch {
+    return false;
+  }
+}
+
+/** Upstream calls one request may make while following a connection, when the executor says nothing. */
+const DEFAULT_MAX_CONNECTION_PAGES = 10;
+
 export function compileGraphQlOperation(
   schemaInput: GraphQlSchemaInput,
   binding: GraphQlOperationBinding,
   request: GraphQlDataRequest,
   identity: Readonly<Record<string, unknown>>,
+  /**
+   * Arguments the runtime writes to continue a walk — `after` with the last
+   * page's cursor — never the planner. Each must exist on the field; none is
+   * read from `request.params`, so a plan cannot smuggle one in.
+   */
+  continuation: Readonly<Record<string, unknown>> = {},
 ): CompiledGraphQlOperation {
   if (request.capabilityId !== binding.capabilityId) {
     throw new Error(
@@ -3839,6 +3894,17 @@ export function compileGraphQlOperation(
     request.params[binding.filter.argument] !== undefined
       ? binding.filter.argument
       : undefined;
+  // A continuation argument the review also approved for visitors (`after`
+  // usually is) is already declared; one it did not is declared here. Either
+  // way the runtime's value wins below: a walk continues from where the
+  // upstream said, not from a cursor a plan wrote.
+  const continuationArguments = Object.keys(continuation).filter(
+    (argument) =>
+      !binding.visitorArguments.includes(argument) &&
+      argument !== orderingArgument &&
+      argument !== filterArgument &&
+      !(argument in binding.identityArguments),
+  );
   const argumentNames = [
     ...binding.visitorArguments,
     ...(orderingArgument ? [orderingArgument] : []),
@@ -3846,6 +3912,7 @@ export function compileGraphQlOperation(
       ? [filterArgument]
       : []),
     ...Object.keys(binding.identityArguments),
+    ...continuationArguments,
   ];
   const definitions = argumentNames.map(
     (argument) => `$${argument}: ${variableType(schema, binding.fieldName, argument)}`,
@@ -3903,6 +3970,8 @@ export function compileGraphQlOperation(
   if (filterArgument) {
     variables[filterArgument] = request.params[filterArgument];
   }
+  for (const [argument, value] of Object.entries(continuation))
+    variables[argument] = value;
   Object.entries(binding.identityArguments).forEach(([argument, identityKey]) => {
     if (
       !Object.prototype.hasOwnProperty.call(identity, identityKey) ||
@@ -4008,9 +4077,7 @@ function unwrapRowEnvelope(
       rawRows.filter((row) => row !== undefined && row !== null);
   // A non-integer or negative total is treated as absent rather than reported:
   // "showing 100 of many" is worse than a number, and better than a wrong one.
-  const rawTotal = envelope.totalCountField
-    ? value[envelope.totalCountField]
-    : undefined;
+  const rawTotal = envelope.totalCountField ? value[envelope.totalCountField] : undefined;
   const totalCount =
     typeof rawTotal === "number" && Number.isInteger(rawTotal) && rawTotal >= 0
       ? { totalCount: rawTotal }
@@ -4032,7 +4099,8 @@ function unwrapRowEnvelope(
     ...totalCount,
     pageInfo: {
       hasNextPage: rawPageInfo[envelope.hasNextPageField ?? "hasNextPage"] === true,
-      ...(typeof rawPageInfo["hasPreviousPage"] === "boolean" && envelope.pageInfoContainer
+      ...(typeof rawPageInfo["hasPreviousPage"] === "boolean" &&
+      envelope.pageInfoContainer
         ? { hasPreviousPage: rawPageInfo["hasPreviousPage"] }
         : {}),
       ...(envelope.pageInfoContainer && asString("startCursor")
@@ -4207,6 +4275,160 @@ function filterRequest(
   };
 }
 
+type GraphQlPageOutcome =
+  | {
+      ok: true;
+      operation: CompiledGraphQlOperation;
+      data: unknown;
+      pageInfo?: GraphQlPageInfo;
+      totalCount?: number;
+      degradedFields: readonly string[];
+    }
+  | { ok: false; failure: CapabilityExecutionResult<unknown> };
+
+/** Compiles, sends and unwraps one page. The walk in `executeApprovedGraphQlRequest` calls it per cursor. */
+async function fetchGraphQlPage(
+  options: ExecuteApprovedGraphQlRequestOptions,
+  request: GraphQlDataRequest,
+  continuation: Readonly<Record<string, unknown>>,
+): Promise<GraphQlPageOutcome> {
+  let operation: CompiledGraphQlOperation;
+  try {
+    operation = compileGraphQlOperation(
+      options.schema,
+      options.binding,
+      request,
+      options.context.identity,
+      continuation,
+    );
+  } catch (error) {
+    return {
+      ok: false,
+      failure: failure(
+        "GRAPHQL_REQUEST_REJECTED",
+        error instanceof Error ? error.message : "GraphQL request was rejected",
+        false,
+      ),
+    };
+  }
+
+  let response: GraphQlTransportResponse;
+  try {
+    response = await options.transport({
+      document: operation.document,
+      operationName: operation.operationName,
+      variables: operation.variables,
+      ...(options.context.signal ? { signal: options.context.signal } : {}),
+    });
+  } catch (error) {
+    if (error instanceof GraphQlTransportError) {
+      return {
+        ok: false,
+        failure: failure(
+          "GRAPHQL_TRANSPORT_ERROR",
+          error.httpStatus !== undefined
+            ? `${error.message} (HTTP ${error.httpStatus})`
+            : error.message,
+          error.retryable,
+        ),
+      };
+    }
+    return {
+      ok: false,
+      failure: failure(
+        "GRAPHQL_TRANSPORT_ERROR",
+        error instanceof Error ? error.message : "GraphQL transport failed",
+        true,
+      ),
+    };
+  }
+
+  if (!isRecord(response.data) || !(operation.responseKey in response.data)) {
+    return {
+      ok: false,
+      failure: failure(
+        response.errors?.length ? "GRAPHQL_EXECUTION_ERROR" : "GRAPHQL_INVALID_RESPONSE",
+        response.errors?.length
+          ? response.errors
+              .map((error) =>
+                error.path?.length
+                  ? `${error.message} (at ${error.path.join(".")})`
+                  : error.message,
+              )
+              .join("; ")
+          : `GraphQL response is missing data.${operation.responseKey}`,
+        false,
+      ),
+    };
+  }
+
+  let degradedFields: readonly string[] = [];
+  if (response.errors?.length) {
+    const classified = classifyGraphQlErrors(response.errors, operation, options.binding);
+    if (classified.fatal.length > 0) {
+      return {
+        ok: false,
+        failure: failure("GRAPHQL_EXECUTION_ERROR", classified.fatal.join("; "), false),
+      };
+    }
+    if (response.data[operation.responseKey] === null) {
+      return {
+        ok: false,
+        failure: failure(
+          "GRAPHQL_EXECUTION_ERROR",
+          `GraphQL errors nulled the whole result for "${options.request.capabilityId}": ${classified.degradedFields.join(", ")}`,
+          false,
+        ),
+      };
+    }
+    degradedFields = classified.degradedFields;
+  }
+
+  const raw = response.data[operation.responseKey];
+  const executionEnvelope = rowEnvelopeOf(options.binding);
+  if (executionEnvelope && (raw === null || raw === undefined)) {
+    const params = options.request.params;
+    const supplied =
+      isRecord(params) && Object.keys(params).length > 0
+        ? ` with ${JSON.stringify(params)}`
+        : "";
+    return {
+      ok: false,
+      failure: failure(
+        "GRAPHQL_NULL_RESULT",
+        `Upstream returned no "${operation.responseKey}" result for "${options.request.capabilityId}"${supplied}. ` +
+          "Usually a parameter that matched nothing — a wrong id or slug — rather than a broken capability.",
+        false,
+      ),
+    };
+  }
+  if (!executionEnvelope) return { ok: true, operation, data: raw, degradedFields };
+  const unwrapped = unwrapRowEnvelope(raw, executionEnvelope);
+  if (!unwrapped) {
+    return {
+      ok: false,
+      failure: failure(
+        "GRAPHQL_INVALID_RESPONSE",
+        `GraphQL response for "${options.request.capabilityId}" is not a ${executionEnvelope.label}: ` +
+          `expected "${executionEnvelope.rowsField}" to be a list${
+            executionEnvelope.nodeField
+              ? ` of objects with "${executionEnvelope.nodeField}"`
+              : ""
+          }`,
+        false,
+      ),
+    };
+  }
+  return {
+    ok: true,
+    operation,
+    data: unwrapped.rows,
+    ...(unwrapped.pageInfo ? { pageInfo: unwrapped.pageInfo } : {}),
+    ...(unwrapped.totalCount !== undefined ? { totalCount: unwrapped.totalCount } : {}),
+    degradedFields,
+  };
+}
+
 export async function executeApprovedGraphQlRequest(
   options: ExecuteApprovedGraphQlRequestOptions,
 ): Promise<CapabilityExecutionResult<unknown>> {
@@ -4241,147 +4463,74 @@ export async function executeApprovedGraphQlRequest(
     narrowedAtSource,
   } = filterRequest(options.binding, ordered, options.context.filter);
 
-  let operation: CompiledGraphQlOperation;
-  try {
-    operation = compileGraphQlOperation(
-      options.schema,
-      options.binding,
-      request,
-      options.context.identity,
-    );
-  } catch (error) {
-    return failure(
-      "GRAPHQL_REQUEST_REJECTED",
-      error instanceof Error ? error.message : "GraphQL request was rejected",
-      false,
-    );
-  }
+  // One page at a time, continuing on the connection's cursor while the
+  // dataset goes on, the rows wanted are not yet in hand, and the call cap
+  // allows. Only a Relay connection that exposes `endCursor` and whose field
+  // takes `after` is walked: a list envelope says "more" without saying how
+  // to ask for it, so its first page stays the answer, reported as before.
+  const wanted =
+    options.context.limit !== undefined && options.context.limit > 0
+      ? options.context.limit
+      : options.context.maximumRows !== undefined && options.context.maximumRows > 0
+        ? options.context.maximumRows
+        : undefined;
+  const maximumPages =
+    options.context.maximumPages !== undefined && options.context.maximumPages > 0
+      ? options.context.maximumPages
+      : DEFAULT_MAX_CONNECTION_PAGES;
+  // Walked only when something bounds the walk: the executor always passes
+  // `maximumRows`, and a caller that passes neither bound gets one page, as
+  // before. A cursor that does not move ends the walk too, since a page that
+  // names itself as its own successor would otherwise repeat to the cap.
+  const walkable =
+    wanted !== undefined &&
+    options.binding.connection?.hasPageInfo === true &&
+    options.binding.connection.pageInfoFields.includes("endCursor") &&
+    fieldTakesArgument(options.schema, options.binding.fieldName, "after");
 
-  let response: GraphQlTransportResponse;
-  try {
-    response = await options.transport({
-      document: operation.document,
-      operationName: operation.operationName,
-      variables: operation.variables,
-      ...(options.context.signal ? { signal: options.context.signal } : {}),
-    });
-  } catch (error) {
-    if (error instanceof GraphQlTransportError) {
-      return failure(
-        "GRAPHQL_TRANSPORT_ERROR",
-        // The status goes in the message because it is the one detail that tells
-        // an operator which side of the boundary to look at, and it is a status
-        // code, not a response body — nothing about the upstream's internals.
-        error.httpStatus !== undefined
-          ? `${error.message} (HTTP ${error.httpStatus})`
-          : error.message,
-        error.retryable,
-      );
-    }
-    return failure(
-      "GRAPHQL_TRANSPORT_ERROR",
-      error instanceof Error ? error.message : "GraphQL transport failed",
-      // Unknown cause: assume retryable, since an undescribed throw here is
-      // usually a network fault. A host that knows better says so with
-      // `GraphQlTransportError`.
-      true,
-    );
-  }
-
-  if (!isRecord(response.data) || !(operation.responseKey in response.data)) {
-    // Checked before the errors are classified: with no data there is nothing
-    // to degrade *to*, and the errors — if any — explain why.
-    return failure(
-      response.errors?.length ? "GRAPHQL_EXECUTION_ERROR" : "GRAPHQL_INVALID_RESPONSE",
-      response.errors?.length
-        ? response
-            .errors.map((error) =>
-              error.path?.length
-                ? `${error.message} (at ${error.path.join(".")})`
-                : error.message,
-            )
-            .join("; ")
-        : `GraphQL response is missing data.${operation.responseKey}`,
-      false,
-    );
-  }
-
-  let degradedFields: readonly string[] = [];
-  if (response.errors?.length) {
-    const classified = classifyGraphQlErrors(response.errors, operation, options.binding);
-    if (classified.fatal.length > 0) {
-      return failure("GRAPHQL_EXECUTION_ERROR", classified.fatal.join("; "), false);
-    }
-    if (response.data[operation.responseKey] === null) {
-      // Every error was field-shaped and yet the whole result is null: a
-      // non-null field error bubbled to the root. Nothing survived to serve.
-      return failure(
-        "GRAPHQL_EXECUTION_ERROR",
-        `GraphQL errors nulled the whole result for "${options.request.capabilityId}": ${classified.degradedFields.join(", ")}`,
-        false,
-      );
-    }
-    degradedFields = classified.degradedFields;
-  }
-
-  // Unwrap a connection into the collection the capability declares. Without
-  // this the runtime receives `{pageInfo, edges}` where it expects rows: the
-  // row budget passes it through untouched, filter and sort have nothing to
-  // apply to, and a capability over thousands of records delivers one object
-  // and no data.
-  const raw = response.data[operation.responseKey];
-  // `null` where a *connection* was promised is broken, and only that case.
-  //
-  // For an entity, null is the answer: "no such record" is part of the entity
-  // contract, `validateCapabilityResult` admits it, and the renderer maps it to
-  // the empty state. Failing there would turn a legitimate empty result into an
-  // error — which is what this guard did when it was written against the
-  // connection symptom and applied to every shape.
-  //
-  // A connection is different. The response undertook to return
-  // `{ edges, pageInfo }` and returned nothing, so there are no rows and no
-  // "no such record" to report. Left to fall through it surfaced as "is not a
-  // connection" from the unwrap — three hops from a cause that was usually a
-  // parameter matching no records. Named here instead, with the parameters the
-  // request actually carried, because the person debugging it typed one of them.
-  const executionEnvelope = rowEnvelopeOf(options.binding);
-  if (executionEnvelope && (raw === null || raw === undefined)) {
-    const params = options.request.params;
-    const supplied =
-      isRecord(params) && Object.keys(params).length > 0
-        ? ` with ${JSON.stringify(params)}`
-        : "";
-    return failure(
-      "GRAPHQL_NULL_RESULT",
-      `Upstream returned no "${operation.responseKey}" result for "${options.request.capabilityId}"${supplied}. ` +
-        "Usually a parameter that matched nothing — a wrong id or slug — rather than a broken capability.",
-      false,
-    );
-  }
-  let data = raw;
+  let operation: CompiledGraphQlOperation | undefined;
+  let data: unknown;
   let pageInfo: GraphQlPageInfo | undefined;
   let totalCount: number | undefined;
-  if (executionEnvelope) {
-    const unwrapped = unwrapRowEnvelope(raw, executionEnvelope);
-    if (!unwrapped) {
-      return failure(
-        "GRAPHQL_INVALID_RESPONSE",
-        `GraphQL response for "${options.request.capabilityId}" is not a ${executionEnvelope.label}: ` +
-          `expected "${executionEnvelope.rowsField}" to be a list${
-            executionEnvelope.nodeField
-              ? ` of objects with "${executionEnvelope.nodeField}"`
-              : ""
-          }`,
-        false,
-      );
+  let degradedFields: readonly string[] = [];
+  let walkedRows: unknown[] | undefined;
+  let cursor: string | undefined;
+
+  for (let pageIndex = 0; pageIndex < maximumPages; pageIndex += 1) {
+    const page = await fetchGraphQlPage(
+      options,
+      request,
+      cursor !== undefined ? { after: cursor } : {},
+    );
+    if (!page.ok) return page.failure;
+    operation = page.operation;
+    pageInfo = page.pageInfo;
+    totalCount = page.totalCount ?? totalCount;
+    if (page.degradedFields.length > 0) {
+      degradedFields = [...new Set([...degradedFields, ...page.degradedFields])];
     }
-    data = unwrapped.rows;
-    pageInfo = unwrapped.pageInfo;
-    totalCount = unwrapped.totalCount;
+    if (!walkable || !Array.isArray(page.data)) {
+      data = page.data;
+      break;
+    }
+    walkedRows = walkedRows ? [...walkedRows, ...page.data] : [...page.data];
+    data = walkedRows;
+    const next =
+      page.pageInfo?.hasNextPage === true ? page.pageInfo.endCursor : undefined;
+    if (!next || page.data.length === 0 || next === cursor) break;
+    if (wanted !== undefined && walkedRows.length >= wanted) break;
+    // The call cap: stopping here leaves `hasNextPage` true on the last page
+    // fetched, which is what reports the walk as cut short below.
+    if (pageIndex === maximumPages - 1) break;
+    cursor = next;
   }
-  // The plan said how many rows it wanted and this page delivered them. With no
-  // stated limit the ask is "everything", which one page cannot satisfy while
-  // another exists.
+  if (operation === undefined) {
+    return failure("GRAPHQL_INVALID_RESPONSE", "No page was fetched", false);
+  }
+  if (walkedRows && wanted !== undefined && walkedRows.length > wanted) {
+    data = walkedRows.slice(0, wanted);
+  }
+
   const askSatisfied =
     options.context.limit !== undefined &&
     Array.isArray(data) &&
@@ -4616,9 +4765,9 @@ function connectionPagingParams(
   // list paged by `take`, or one that nests its page size. Same discipline in
   // every case: only when the host approved the argument, and never over a
   // value the planner set itself.
-  const path = binding.paging?.pageSize ?? (
-    envelope?.pageSizeArgumentName ? [envelope.pageSizeArgumentName] : undefined
-  );
+  const path =
+    binding.paging?.pageSize ??
+    (envelope?.pageSizeArgumentName ? [envelope.pageSizeArgumentName] : undefined);
   if (!path || path.length === 0) return params;
   if (!binding.visitorArguments.includes(path[0]!)) return params;
   if (readPath(params, path) !== undefined) return params;
@@ -4755,7 +4904,12 @@ function resolveFilterPath(
     const none = list
       ? RELATION_QUANTIFIERS.none.find((candidate) => candidate in relationFields)
       : undefined;
-    through.push({ name: segment, list, ...(some ? { some } : {}), ...(none ? { none } : {}) });
+    through.push({
+      name: segment,
+      list,
+      ...(some ? { some } : {}),
+      ...(none ? { none } : {}),
+    });
     // A quantifier-bearing relation input holds the leaf inside the quantifier,
     // not beside it, so the walk continues through `some` rather than through
     // the relation type itself.
@@ -4775,7 +4929,9 @@ function resolveFilterPath(
     const match = candidates.find((candidate) => candidate in operatorFields);
     if (match) operators[operator] = match;
   }
-  const nullTest = NULL_TEST_CANDIDATES.find((candidate) => candidate.name in operatorFields);
+  const nullTest = NULL_TEST_CANDIDATES.find(
+    (candidate) => candidate.name in operatorFields,
+  );
   if (Object.keys(operators).length === 0 && !nullTest) return undefined;
   return {
     operators,
@@ -4808,7 +4964,9 @@ function filterPushdownFor(
     const fields = resolveFilterFields(argumentType, approvedFilterFields, listCrossings);
     if (Object.keys(fields).length === 0) continue;
     const argumentFields = argumentType.getFields();
-    const combinators: Partial<Record<"all" | "any" | "none", { name: string; list: boolean }>> = {};
+    const combinators: Partial<
+      Record<"all" | "any" | "none", { name: string; list: boolean }>
+    > = {};
     for (const [combine, names] of Object.entries(COMBINATOR_CANDIDATES) as [
       "all" | "any" | "none",
       readonly string[],

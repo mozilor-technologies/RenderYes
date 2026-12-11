@@ -35,7 +35,7 @@ same artifacts. They differ in where the decisions live:
   way the rest of your code is.
 - **The review UI** — interactive first exploration of a schema you don't yet
   know: see what discovery finds, click through fields and arguments, and
-  export an approval file. Use it to *decide* what to approve; then either
+  export an approval file. Use it to _decide_ what to approve; then either
   keep its exported approval file, or transcribe the decisions into code with
   this recipe so they live where your reviewers already look.
 
@@ -48,8 +48,8 @@ A host publishes two catalogs, and compose needs both under the same
 `catalogId`:
 
 1. The **capability catalog** — what data may be read, field by field. Built
-   in three steps: *draft* (mechanical discovery from the schema), *approval*
-   (your decisions, as a plain object), *compile* (checks the two against
+   in three steps: _draft_ (mechanical discovery from the schema), _approval_
+   (your decisions, as a plain object), _compile_ (checks the two against
    each other and the schema). Published with `publishReviewedCatalog`.
 2. The **UI catalog** — which components may render the results. Built with
    `defineSite`/`defineSurface`/`defineComponent` and `toSiteManifest`.
@@ -92,7 +92,7 @@ export function createGraphQlCatalogInventory(
 
 The draft is the reviewable middle artifact: for each selection it carries
 `availableVisitorArguments` and `availableOutputFields` — everything discovery
-found that you *could* approve — plus a `reviewSourceHash` fingerprinting the
+found that you _could_ approve — plus a `reviewSourceHash` fingerprinting the
 schema and your selections together. It throws immediately on a `fieldName`
 the schema doesn't have or a query discovery can't support (polymorphic
 roots, for instance), so a schema rename fails at draft time with the field's
@@ -153,6 +153,7 @@ Two things worth being precise about:
   the same structural signature, and only you know whether those are rows.
   Discovery warns when the shape matches and nothing was declared, naming the
   candidate field.
+
 - **Every argument needs an owner.** `approvedVisitorArguments` may be set by
   the plan; `identityArguments` map an argument name to a session key the
   host injects. The same argument cannot be both, and a required (non-null,
@@ -191,7 +192,7 @@ so an unapproved field isn't filtered from results; it is never requested).
 const published = await viewServer.publishReviewedCatalog({
   bindingKind: "graphql",
   catalog: compiled.catalog,
-  bindings: Object.fromEntries(compiled.bindings),  // the wire shape is a record, not a Map
+  bindings: Object.fromEntries(compiled.bindings), // the wire shape is a record, not a Map
   schema: typeDefs,
   endpoint: `${ORIGIN}/graphql`,
 });
@@ -219,7 +220,12 @@ more fields costs real money.
 ## Step 5 — publish the UI catalog
 
 ```ts
-import { defineSite, defineSurface, defineComponent, toSiteManifest } from "@renderyes/site-sdk";
+import {
+  defineSite,
+  defineSurface,
+  defineComponent,
+  toSiteManifest,
+} from "@renderyes/site-sdk";
 
 const uiPublished = await viewServer.publishUiCatalog({
   manifest: toSiteManifest(site),
@@ -269,8 +275,12 @@ import {
   compileApprovedGraphQlCatalog,
 } from "@renderyes/capability-catalog/graphql";
 import {
-  defineComponent, defineProps, field,
-  defineSite, defineSurface, toSiteManifest,
+  defineComponent,
+  defineProps,
+  field,
+  defineSite,
+  defineSurface,
+  toSiteManifest,
 } from "@renderyes/site-sdk";
 import { createDataTable } from "@renderyes/starter-catalog";
 import { typeDefs } from "./schema.js";
@@ -298,8 +308,16 @@ export const viewServer = createViewServer({
 // 1. Draft — what the schema offers.
 const draft = createGraphQlCatalogInventory({
   schema: typeDefs,
-  catalog: { id: "bharat-times", version: "1.0.0", description: "Published content of The Bharat Times." },
-  source: { id: "bharat-times-cms", label: "The Bharat Times", description: "The newsroom's own Payload CMS." },
+  catalog: {
+    id: "bharat-times",
+    version: "1.0.0",
+    description: "Published content of The Bharat Times.",
+  },
+  source: {
+    id: "bharat-times-cms",
+    label: "The Bharat Times",
+    description: "The newsroom's own Payload CMS.",
+  },
   queries: [
     {
       fieldName: "Posts",
@@ -319,7 +337,9 @@ const draft = createGraphQlCatalogInventory({
         pageArguments: ["page"],
       },
       // Payload emits DateTime as a custom scalar; a reachable scalar with no mapping refuses the compile.
-      scalarMappings: { DateTime: { schema: { type: "string" }, semanticType: "date-time" } },
+      scalarMappings: {
+        DateTime: { schema: { type: "string" }, semanticType: "date-time" },
+      },
       fields: {
         id: { label: "Id", semanticType: "identifier" },
         title: { label: "Headline", semanticType: "text" },
@@ -346,11 +366,21 @@ const compiled = compileApprovedGraphQlCatalog(typeDefs, draft, {
       approvedVisitorArguments: ["limit", "page"],
       // Payload's `sort` is a bare String ("-publishedAt" is newest first): declare its
       // grammar so the planner does not have to infer it.
-      orderingArgument: { name: "sort", ascending: "{field}", descending: "-{field}", separator: "," },
+      orderingArgument: {
+        name: "sort",
+        ascending: "{field}",
+        descending: "-{field}",
+        separator: ",",
+      },
       identityArguments: {},
       approvedOutputFields: ["id", "title", "publishedAt", "categories.title"],
       requiredOutputFields: ["id", "title"],
-      policy: { authentication: "public", requiredPermissions: [], maximumRows: 25, timeoutMs: 10_000 },
+      policy: {
+        authentication: "public",
+        requiredPermissions: [],
+        maximumRows: 25,
+        timeoutMs: 10_000,
+      },
       limits: { maximumSelectionDepth: 3, maximumSelectedFields: 20 },
     },
   ],
@@ -364,7 +394,9 @@ const published = await viewServer.publishReviewedCatalog({
   schema: typeDefs,
   endpoint: `${ORIGIN}/api/graphql`,
 });
-console.log(`catalog published: ${published.catalogId} (${published.capabilityCount} capabilities)`);
+console.log(
+  `catalog published: ${published.catalogId} (${published.capabilityCount} capabilities)`,
+);
 
 // 5. Publish the UI catalog. BharatTimesStoryList is the definition-only twin
 // of the browser's defineHostComponent({ id: "BharatTimesStoryList", ... }) —
@@ -375,8 +407,13 @@ const storyList = defineComponent({
   description:
     "Editorial story list of published articles. Prefer it when the visitor wants to browse or compare several stories.",
   props: defineProps({ heading: field.string({ default: "From The Bharat Times" }) }),
-  renderer: { component: "BharatTimesStoryList", props: { stories: { path: "/stories" } } },
-  dataSlots: { stories: { accepts: [{ dataTypeId: "Article", shapes: ["collection"] }] } },
+  renderer: {
+    component: "BharatTimesStoryList",
+    props: { stories: { path: "/stories" } },
+  },
+  dataSlots: {
+    stories: { accepts: [{ dataTypeId: "Article", shapes: ["collection"] }] },
+  },
 });
 
 const components = [createDataTable().definition, storyList];
@@ -428,7 +465,7 @@ bundle, and the module dies on evaluation:
 Every route in that module then 500s, including `/api/compose`, so the entire
 mount stops answering and nothing in the trace mentions catalogs. This is not
 the build-time problem above; moving
-the publish later does not help, because the *import* is what breaks.
+the publish later does not help, because the _import_ is what breaks.
 
 The capability catalog is unaffected: it is server-only and touches no React.
 Publish it at boot as shown. The UI catalog goes out from a separate process
@@ -495,16 +532,16 @@ origin is rejected at the publish boundary.
   "catalogId": "bharat-times",
   "bindingKind": "graphql",
   "capability": {
-    "catalog": {},          // CapabilityCatalog
-    "plannerManifest": {},  // what the model sees
-    "bindings": {},         // server-only compiled operations
+    "catalog": {}, // CapabilityCatalog
+    "plannerManifest": {}, // what the model sees
+    "bindings": {}, // server-only compiled operations
     "schema": "…SDL or introspection…",
     "endpoint": "http://127.0.0.1:4000/graphql",
-    "credentialId": "…"     // optional, opaque key — never a secret
+    "credentialId": "…", // optional, opaque key — never a secret
   },
   "ui": { "manifest": {} }, // toSiteManifest output; filed under the bundle's
-                            // catalogId, whatever the site is named
-  "requirements": { "upstreamOrigins": ["http://127.0.0.1:4000"] }
+  // catalogId, whatever the site is named
+  "requirements": { "upstreamOrigins": ["http://127.0.0.1:4000"] },
 }
 ```
 
@@ -540,6 +577,9 @@ origin validation, and refusal of unsupported future format versions.
 ## Current limits
 
 - GraphQL binding kind only; OpenAPI needs a second `bindingKind`.
+- A GraphQL list envelope that reports "more" without a cursor is not walked:
+  its first page is the answer, reported as `moreAvailable`. Connections and
+  declared OpenAPI paging are followed; see ARCHITECTURE.md.
 - Publishing is sequential, not transactional; a UI-catalog failure after
   capability publication leaves data without UI (visible via the GET
   routes, fixed by re-loading).

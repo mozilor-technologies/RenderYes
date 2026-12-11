@@ -403,9 +403,9 @@ describe("OpenAPI description drift", () => {
 
   it("reports nothing when the description has not moved, key order aside", () => {
     const draft = approve(productsDocument);
-    expect(detectOpenApiDocumentDrift([...draft.bindings.values()], productsDocument)).toEqual(
-      [],
-    );
+    expect(
+      detectOpenApiDocumentDrift([...draft.bindings.values()], productsDocument),
+    ).toEqual([]);
 
     // Canonicalised, so a re-serialised document is not drift. Without this a
     // host whose description round-trips through a formatter would be told every
@@ -415,7 +415,9 @@ describe("OpenAPI description drift", () => {
       info: productsDocument.info,
       openapi: productsDocument.openapi,
     };
-    expect(detectOpenApiDocumentDrift([...draft.bindings.values()], reordered)).toEqual([]);
+    expect(detectOpenApiDocumentDrift([...draft.bindings.values()], reordered)).toEqual(
+      [],
+    );
   });
 
   it("reports the affected capability when the description changes", () => {
@@ -423,8 +425,9 @@ describe("OpenAPI description drift", () => {
     // A field turning optional: still a valid response shape, so the per-request
     // output validation would not notice, which is the gap this closes.
     const moved = structuredClone(productsDocument);
-    moved.paths["/products"].get.responses["200"].content["application/json"].schema.items.required =
-      ["id"];
+    moved.paths["/products"].get.responses["200"].content[
+      "application/json"
+    ].schema.items.required = ["id"];
 
     const drift = detectOpenApiDocumentDrift([...draft.bindings.values()], moved);
     expect(drift).toHaveLength(1);
@@ -517,7 +520,11 @@ describe("OpenAPI actions bound from the same review", () => {
       },
     },
   };
-  const catalog = { id: "hotel", version: "1.0.0", description: "Hotel reads and writes." };
+  const catalog = {
+    id: "hotel",
+    version: "1.0.0",
+    description: "Hotel reads and writes.",
+  };
   const source = { id: "hotel-api", label: "Hotel API" };
   const reads = [
     {
@@ -535,7 +542,11 @@ describe("OpenAPI actions bound from the same review", () => {
       source,
       operations: reads,
       actions: [
-        { operationId: "bookRoom", actionId: "rooms.book", requiredSessionKeys: ["guestId"] },
+        {
+          operationId: "bookRoom",
+          actionId: "rooms.book",
+          requiredSessionKeys: ["guestId"],
+        },
         { operationId: "cancelBooking", actionId: "bookings.cancel" },
       ],
     });
@@ -569,7 +580,11 @@ describe("OpenAPI actions bound from the same review", () => {
           actionId: "bookings.cancel",
           approvedVisitorParameters: ["bookingId"],
           approvedOutputFields: [],
-          policy: { authentication: "session", confirm: true, requiredPermissions: ["guest"] },
+          policy: {
+            authentication: "session",
+            confirm: true,
+            requiredPermissions: ["guest"],
+          },
         },
       ],
     });
@@ -699,10 +714,9 @@ describe("OpenAPI actions bound from the same review", () => {
 
   it("lists state-changing candidates and drafts selections only for those the classifier confirms", () => {
     const candidates = listOpenApiActionCandidates(hotelDocument);
-    expect(candidates.map((candidate) => `${candidate.method} ${candidate.path}`)).toEqual([
-      "post /rooms/{roomId}/book",
-      "delete /bookings/{bookingId}",
-    ]);
+    expect(
+      candidates.map((candidate) => `${candidate.method} ${candidate.path}`),
+    ).toEqual(["post /rooms/{roomId}/book", "delete /bookings/{bookingId}"]);
     expect(candidates[1]?.classificationInput).not.toHaveProperty("outputShape");
 
     const drafts = draftOpenApiActionSelections({
@@ -720,5 +734,123 @@ describe("OpenAPI actions bound from the same review", () => {
         purpose: "Book this room for the signed-in guest.",
       },
     ]);
+  });
+});
+
+describe("OpenAPI paging declared at review", () => {
+  const document = {
+    openapi: "3.1.0",
+    info: { title: "Shop", version: "1.0.0" },
+    paths: {
+      "/products": {
+        get: {
+          operationId: "listProducts",
+          summary: "List products",
+          parameters: [
+            { name: "category", in: "query", schema: { type: "string" } },
+            { name: "page", in: "query", schema: { type: "integer" } },
+            { name: "per_page", in: "query", schema: { type: "integer" } },
+          ],
+          responses: {
+            "200": {
+              description: "A page of products",
+              content: {
+                "application/json": {
+                  schema: {
+                    type: "object",
+                    properties: {
+                      items: {
+                        type: "array",
+                        items: {
+                          type: "object",
+                          properties: {
+                            sku: { type: "string" },
+                            name: { type: "string" },
+                          },
+                        },
+                      },
+                      hasMore: { type: "boolean" },
+                      total: { type: "integer" },
+                    },
+                  },
+                },
+              },
+            },
+          },
+        },
+      },
+    },
+  };
+  const inventory = () =>
+    createOpenApiCatalogInventory({
+      document,
+      catalog: { id: "shop", version: "1.0.0", description: "Products." },
+      source: { id: "shop-api", label: "Shop API" },
+      operations: [
+        {
+          operationId: "listProducts",
+          capabilityId: "products.list",
+          purpose: "List products.",
+          dataTypeId: "Product",
+          resultShape: "collection",
+        },
+      ],
+    });
+
+  it("hints at the parameters and response fields that look like paging, and reviews the rows, not the envelope", () => {
+    const draft = inventory();
+    expect(draft.operations[0]?.pagingHints).toEqual({
+      parameters: ["page", "per_page"],
+      responseFields: ["items", "hasMore", "total"],
+    });
+    expect(draft.operations[0]?.availableOutputFields.map((field) => field.id)).toEqual([
+      "sku",
+      "name",
+    ]);
+  });
+
+  it("carries the reviewer's paging decision into the binding, and keeps the hash without one", () => {
+    const draft = inventory();
+    const decide = (paging?: Record<string, unknown>) =>
+      compileApprovedOpenApiCatalog(document, draft, {
+        schemaVersion: "1.0",
+        reviewSourceHash: draft.reviewSourceHash,
+        operations: [
+          {
+            capabilityId: "products.list",
+            approvedVisitorParameters: ["category"],
+            approvedOutputFields: ["sku", "name"],
+            policy: { authentication: "public" },
+            ...(paging ? { paging } : {}),
+          },
+        ],
+      });
+    const paged = decide({
+      style: "page",
+      pageParameter: "page",
+      sizeParameter: "per_page",
+      pageSize: 50,
+      itemsPath: "items",
+      hasMorePath: "hasMore",
+    });
+    expect(paged.bindings.get("products.list")?.paging).toEqual({
+      style: "page",
+      pageParameter: "page",
+      sizeParameter: "per_page",
+      pageSize: 50,
+      itemsPath: "items",
+      hasMorePath: "hasMore",
+    });
+    // The page parameters are the runtime's, never the planner's.
+    expect(paged.bindings.get("products.list")?.contentParameters).toEqual(["category"]);
+    expect(
+      Object.keys(paged.catalog.capabilities[0]!.inputSchema.properties as object),
+    ).toEqual(["category"]);
+
+    const plain = decide();
+    expect(plain.bindings.get("products.list")?.paging).toBeUndefined();
+    expect(() =>
+      decide({ style: "cursor", cursorParameter: "after" } as Record<string, unknown>),
+    ).toThrow();
   });
 });

@@ -3244,7 +3244,9 @@ export function createViewServer<Session>(
           ...(headerContext.capabilityId !== undefined
             ? { capabilityId: headerContext.capabilityId }
             : {}),
-          ...(headerContext.actionId !== undefined ? { actionId: headerContext.actionId } : {}),
+          ...(headerContext.actionId !== undefined
+            ? { actionId: headerContext.actionId }
+            : {}),
           sourceId: headerContext.sourceId,
           identity: headerContext.identity,
           method: headerContext.method,
@@ -3603,6 +3605,7 @@ export function createViewServer<Session>(
       const validation = validateDataRequestQuery(
         registered.plannerManifest,
         dataRequest as never,
+        draft.dataRequests as never,
       );
       if (!validation.ok) {
         issues.push(
@@ -5090,6 +5093,7 @@ export function createViewServer<Session>(
       const validation = validateDataRequestQuery(
         registeredCatalog.plannerManifest,
         dataRequest as never,
+        refined.plan.dataRequests as never,
       );
       if (!validation.ok) {
         issues.push(

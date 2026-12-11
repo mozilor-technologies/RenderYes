@@ -6,15 +6,31 @@
  * - `GET {basePath}/conversation?id=…` answers with the visible thread, to
  *   restore it after a reload.
  *
- * Every request resolves the host's session first, and every conversation is
- * read through its owner, so an id alone opens nothing. A second turn on a
+ * - `GET {basePath}/admin/conversations` and `…/admin/conversations/{id}` give
+ *   the owner every conversation with its tool inputs, outputs and turn
+ *   records. Off unless the host supplies `requireAdmin`.
+ *
+ * Every visitor request resolves the host's session first, and every
+ * conversation is read through its owner, so an id alone opens nothing. A second turn on a
  * conversation that is still running is refused rather than queued: the
  * browser waits for the first to finish.
  */
 import { encodeAgentEvent, type AgentCard, type AgentEvent } from "./events.js";
 import { prepareTools, runTurn, type AgentTool } from "./loop.js";
+import {
+  errorDetail,
+  toTelemetry,
+  TURN_OUTCOMES,
+  type TurnOutcome,
+  type TurnRecord,
+  type TurnTelemetry,
+} from "./records.js";
 import type { AgentMessage, ModelRunner } from "./runner.js";
-import { createMemoryConversationStore, type ConversationStore } from "./store.js";
+import {
+  createMemoryConversationStore,
+  summarize,
+  type ConversationStore,
+} from "./store.js";
 
 export type AgentMode = "mission" | "free";
 
@@ -43,6 +59,27 @@ export interface AgentConfig<Session> {
   basePath?: string;
   /** Operator-facing errors. The visitor only ever gets a fixed sentence. */
   onError?: (error: unknown, request: Request) => void;
+  /**
+   * The analytics feed: once per turn, after it is saved. Carries no content
+   * and nothing that identifies the person unless `turnTelemetryContent` is
+   * set. A feed that throws is reported to `onError`; the turn is unaffected.
+   */
+  onTurn?: (record: TurnTelemetry) => void | Promise<void>;
+  turnTelemetryContent?: boolean;
+  /** Turns the owner's admin routes on. Without it they answer 404. */
+  requireAdmin?: (request: Request) => boolean | Promise<boolean>;
+  /**
+   * Called before every admin read is served, so access to the records is
+   * itself on record. If it throws, the read is refused.
+   */
+  onAdminAccess?: (access: AdminAccess) => void | Promise<void>;
+}
+
+export interface AdminAccess {
+  request: Request;
+  action: "list" | "read";
+  conversationId?: string;
+  at: number;
 }
 
 export interface Agent {
@@ -59,6 +96,8 @@ export const MAX_TEXT_LENGTH = 2_000;
 const MAX_PAGE_LENGTH = 500;
 const MAX_BODY_BYTES = 64_000;
 const CONVERSATION_ID = /^[A-Za-z0-9_-]{1,64}$/;
+const DEFAULT_PAGE = 50;
+const MAX_PAGE = 200;
 
 export function createAgent<Session>(config: AgentConfig<Session>): Agent {
   if (!config.instructions) throw new Error("createAgent: instructions are required");
@@ -131,9 +170,26 @@ export function createAgent<Session>(config: AgentConfig<Session>): Agent {
     const runId = `run-${globalThis.crypto.randomUUID()}`;
     const encoder = new TextEncoder();
     const reportError = (error: unknown) => config.onError?.(error, request);
+    const record: TurnRecord = {
+      turnId: runId,
+      conversationId: conversation.id,
+      owner: who.key,
+      startedAt: Date.now(),
+      endedAt: 0,
+      outcome: "failed",
+      visitorLeft: false,
+      ...(page ? { page: page as string } : {}),
+      inputTokens: 0,
+      outputTokens: 0,
+      modelCalls: [],
+      toolCalls: [],
+    };
+    let open = true;
     const stream = new ReadableStream<Uint8Array>({
+      cancel() {
+        open = false;
+      },
       async start(controller) {
-        let open = true;
         const emit = (event: AgentEvent) => {
           if (!open) return;
           try {
@@ -172,9 +228,12 @@ export function createAgent<Session>(config: AgentConfig<Session>): Agent {
               ...(page ? { page: page as string } : {}),
               runId,
               emit,
+              record,
             },
           );
         } catch (error) {
+          record.outcome = "failed";
+          record.error = errorDetail(error);
           reportError(error);
           emit({
             type: "RUN_ERROR",
@@ -184,6 +243,9 @@ export function createAgent<Session>(config: AgentConfig<Session>): Agent {
             reason: "Something went wrong on our side. Please try again.",
           });
         } finally {
+          record.endedAt = Date.now();
+          record.visitorLeft = !open;
+          await finishRecord(record, request);
           running.delete(conversation.id);
           try {
             controller.close();
@@ -202,6 +264,56 @@ export function createAgent<Session>(config: AgentConfig<Session>): Agent {
         "cache-control": "no-cache, no-transform",
         "x-accel-buffering": "no",
       },
+    });
+  }
+
+  async function finishRecord(record: TurnRecord, request: Request): Promise<void> {
+    try {
+      await store.recordTurn(record.conversationId, record.owner, record);
+    } catch (error) {
+      config.onError?.(error, request);
+    }
+    if (!config.onTurn) return;
+    try {
+      await config.onTurn(toTelemetry(record, config.turnTelemetryContent === true));
+    } catch (error) {
+      // Broken telemetry must not break a working conversation.
+      config.onError?.(error, request);
+    }
+  }
+
+  async function admin(request: Request, url: URL, rest: string): Promise<Response> {
+    if (!config.requireAdmin) return json(404, { ok: false, error: "Not found." });
+    if (request.method !== "GET") return methodNotAllowed("GET");
+    if (!(await config.requireAdmin(request))) {
+      return json(403, { ok: false, error: "Not allowed." });
+    }
+
+    if (rest === "") {
+      const query = parseListQuery(url.searchParams);
+      if (typeof query === "string") return json(400, { ok: false, error: query });
+      await config.onAdminAccess?.({ request, action: "list", at: Date.now() });
+      const page = await store.list(query);
+      return json(200, { ok: true, ...page });
+    }
+
+    const id = rest.slice(1);
+    if (!rest.startsWith("/") || !isConversationId(id)) {
+      return json(404, { ok: false, error: "Not found." });
+    }
+    await config.onAdminAccess?.({
+      request,
+      action: "read",
+      conversationId: id,
+      at: Date.now(),
+    });
+    const found = await store.get(id);
+    if (!found) return json(404, { ok: false, error: "Conversation not found." });
+    return json(200, {
+      ok: true,
+      summary: summarize(found),
+      messages: found.messages,
+      turns: found.turns,
     });
   }
 
@@ -232,6 +344,10 @@ export function createAgent<Session>(config: AgentConfig<Session>): Agent {
             ? await turn(request)
             : methodNotAllowed("POST");
         }
+        const adminBase = `${basePath}/admin/conversations`;
+        if (path === adminBase || path.startsWith(`${adminBase}/`)) {
+          return await admin(request, url, path.slice(adminBase.length));
+        }
         if (path === `${basePath}/conversation`) {
           return request.method === "GET"
             ? await conversation(request, url)
@@ -257,6 +373,42 @@ export function visibleThread(messages: AgentMessage[]): ThreadItem[] {
     }
   }
   return items;
+}
+
+function parseListQuery(params: URLSearchParams) {
+  const time = (name: string): number | undefined | string => {
+    const value = params.get(name);
+    if (value === null) return undefined;
+    const parsed = /^\d+$/.test(value) ? Number(value) : Date.parse(value);
+    return Number.isFinite(parsed)
+      ? parsed
+      : `"${name}" must be a date or epoch milliseconds.`;
+  };
+  const since = time("since");
+  if (typeof since === "string") return since;
+  const until = time("until");
+  if (typeof until === "string") return until;
+
+  const limitText = params.get("limit");
+  const limit = limitText === null ? DEFAULT_PAGE : Number(limitText);
+  if (!Number.isInteger(limit) || limit < 1 || limit > MAX_PAGE) {
+    return `"limit" must be a whole number from 1 to ${MAX_PAGE}.`;
+  }
+  const outcome = params.get("outcome");
+  if (outcome !== null && !(TURN_OUTCOMES as readonly string[]).includes(outcome)) {
+    return `"outcome" must be one of: ${TURN_OUTCOMES.join(", ")}.`;
+  }
+  const cursor = params.get("cursor");
+  if (cursor !== null && (cursor.length === 0 || cursor.length > 200)) {
+    return `"cursor" is not valid.`;
+  }
+  return {
+    limit,
+    ...(since !== undefined ? { since } : {}),
+    ...(until !== undefined ? { until } : {}),
+    ...(outcome !== null ? { outcome: outcome as TurnOutcome } : {}),
+    ...(cursor !== null ? { cursor } : {}),
+  };
 }
 
 function json(status: number, body: unknown): Response {

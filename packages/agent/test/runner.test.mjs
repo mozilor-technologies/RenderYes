@@ -142,7 +142,11 @@ test("the AI SDK runner turns the SDK's stream into text, tool calls and usage",
   assert.deepEqual(parts, [
     { type: "text", delta: "Looking" },
     { type: "tool_call", id: "call-1", name: "lookup", input: { q: "refunds" } },
-    { type: "finish", usage: { inputTokens: 7, outputTokens: 3 } },
+    {
+      type: "finish",
+      usage: { inputTokens: 7, outputTokens: 3 },
+      modelId: "mock-model-id",
+    },
   ]);
   assert.equal(prompt.tools?.[0]?.name, "lookup");
 });

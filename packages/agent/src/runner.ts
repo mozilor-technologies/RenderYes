@@ -54,7 +54,12 @@ export type AgentMessage =
 export type ModelPart =
   | { type: "text"; delta: string }
   | { type: "tool_call"; id: string; name: string; input: unknown }
-  | { type: "finish"; usage: { inputTokens: number; outputTokens: number } };
+  | {
+      type: "finish";
+      usage: { inputTokens: number; outputTokens: number };
+      /** Which model answered, when the provider says. */
+      modelId?: string;
+    };
 
 export interface ModelRunInput {
   instructions: string;

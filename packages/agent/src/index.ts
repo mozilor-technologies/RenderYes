@@ -24,6 +24,7 @@ export {
   createAgent,
   visibleThread,
   MAX_TEXT_LENGTH,
+  type AdminAccess,
   type Agent,
   type AgentConfig,
   type AgentMode,
@@ -39,6 +40,16 @@ export {
 export {
   createMemoryConversationStore,
   type Conversation,
+  type ConversationQuery,
   type ConversationStore,
+  type ConversationSummary,
 } from "./store.js";
 export { showView, type ComposesViews, type ShowViewOptions } from "./show-view.js";
+export {
+  TURN_OUTCOMES,
+  type ModelCallRecord,
+  type ToolExecutionRecord,
+  type TurnOutcome,
+  type TurnRecord,
+  type TurnTelemetry,
+} from "./records.js";

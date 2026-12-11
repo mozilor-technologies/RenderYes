@@ -18,6 +18,7 @@
 import type { ErrorObject, ValidateFunction } from "ajv";
 import Ajv2020 from "ajv/dist/2020.js";
 import type { AgentCard, AgentEvent } from "./events.js";
+import { errorDetail, type TurnRecord } from "./records.js";
 import type {
   AgentMessage,
   JsonSchema,
@@ -78,6 +79,8 @@ export interface Turn<Session> {
   page?: string;
   runId: string;
   emit: (event: AgentEvent) => void;
+  /** Filled in as the turn runs; the caller sets its end and saves it. */
+  record: TurnRecord;
 }
 
 /** Said when the round cap stops a turn that was still calling tools. */
@@ -120,7 +123,7 @@ export async function runTurn<Session>(
   turn: Turn<Session>,
 ): Promise<void> {
   const { store, model } = settings;
-  const { conversation, emit, runId } = turn;
+  const { conversation, emit, runId, record } = turn;
   const send = (event: Record<string, unknown> & { type: AgentEvent["type"] }) =>
     emit({ ...event, runId, timestamp: Date.now() } as AgentEvent);
   const save = (messages: AgentMessage[]) =>
@@ -149,12 +152,27 @@ export async function runTurn<Session>(
   try {
     for (let round = 1; round <= settings.maxRounds; round++) {
       if (timedOut) {
+        record.outcome = "timeout";
         send({ type: "RUN_ERROR", kind: "timeout", reason: TIMED_OUT });
         return;
       }
       const messageId = `msg-${globalThis.crypto.randomUUID()}`;
       let text = "";
       const calls: ToolCallRecord[] = [];
+      const callStarted = Date.now();
+      let usage = { inputTokens: 0, outputTokens: 0 };
+      let modelId: string | undefined;
+      const recordModelCall = (ok: boolean) => {
+        record.modelCalls.push({
+          round,
+          durationMs: Date.now() - callStarted,
+          ...usage,
+          ...(modelId ? { modelId } : {}),
+          ok,
+        });
+        record.inputTokens += usage.inputTokens;
+        record.outputTokens += usage.outputTokens;
+      };
 
       try {
         for await (const part of model.run({
@@ -169,9 +187,16 @@ export async function runTurn<Session>(
             send({ type: "TEXT_MESSAGE_CONTENT", messageId, delta: part.delta });
           } else if (part.type === "tool_call") {
             calls.push({ id: part.id, name: part.name, input: part.input });
+          } else if (part.type === "finish") {
+            usage = part.usage;
+            modelId = part.modelId;
           }
         }
+        recordModelCall(true);
       } catch (error) {
+        recordModelCall(false);
+        record.outcome = timedOut ? "timeout" : "model-error";
+        if (!timedOut) record.error = errorDetail(error);
         if (text) {
           send({ type: "TEXT_MESSAGE_END", messageId });
           await save([{ role: "assistant", text, toolCalls: [], at: Date.now() }]);
@@ -194,6 +219,7 @@ export async function runTurn<Session>(
       };
       if (calls.length === 0) {
         await save([assistant]);
+        record.outcome = "finished";
         send({ type: "RUN_FINISHED" });
         return;
       }
@@ -202,24 +228,38 @@ export async function runTurn<Session>(
       const cards: AgentCard[] = [];
       for (const call of calls) {
         if (controller.signal.aborted) {
-          results.push({
+          const output = { error: "Cancelled." };
+          results.push({ id: call.id, name: call.name, ok: false, output });
+          record.toolCalls.push({
             id: call.id,
             name: call.name,
+            input: call.input,
+            output,
             ok: false,
-            output: { error: "Cancelled." },
+            durationMs: 0,
           });
           continue;
         }
         const started = Date.now();
         send({ type: "TOOL_CALL_START", toolCallId: call.id, toolName: call.name });
         const outcome = await runTool(settings, prepared, turn, call, controller.signal);
+        const durationMs = Date.now() - started;
         results.push(outcome.result);
+        record.toolCalls.push({
+          id: call.id,
+          name: call.name,
+          input: call.input,
+          output: outcome.result.output,
+          ok: outcome.result.ok,
+          durationMs,
+          ...(outcome.error ? { error: outcome.error } : {}),
+        });
         send({
           type: "TOOL_CALL_END",
           toolCallId: call.id,
           toolName: call.name,
           ok: outcome.result.ok,
-          durationMs: Date.now() - started,
+          durationMs,
         });
         for (const card of outcome.cards) {
           cards.push(card);
@@ -232,6 +272,7 @@ export async function runTurn<Session>(
     }
 
     if (timedOut) {
+      record.outcome = "timeout";
       send({ type: "RUN_ERROR", kind: "timeout", reason: TIMED_OUT });
       return;
     }
@@ -243,6 +284,7 @@ export async function runTurn<Session>(
     await save([
       { role: "assistant", text: ROUND_CAP_REPLY, toolCalls: [], at: Date.now() },
     ]);
+    record.outcome = "round-cap";
     send({ type: "RUN_FINISHED" });
   } finally {
     clearTimeout(timer);
@@ -255,10 +297,11 @@ async function runTool<Session>(
   turn: Turn<Session>,
   call: ToolCallRecord,
   signal: AbortSignal,
-): Promise<{ result: ToolResultRecord; cards: AgentCard[] }> {
-  const fail = (output: Record<string, unknown>) => ({
+): Promise<{ result: ToolResultRecord; cards: AgentCard[]; error?: string }> {
+  const fail = (output: Record<string, unknown>, error?: string) => ({
     result: { id: call.id, name: call.name, ok: false, output },
     cards: [],
+    ...(error ? { error } : {}),
   });
   const entry = prepared.byName.get(call.name);
   if (!entry) return fail({ error: `There is no tool named "${call.name}".` });
@@ -287,7 +330,7 @@ async function runTool<Session>(
   } catch (error) {
     if (signal.aborted) return fail({ error: "Cancelled." });
     settings.reportError(error);
-    return fail({ error: "The tool failed." });
+    return fail({ error: "The tool failed." }, errorDetail(error));
   }
 }
 

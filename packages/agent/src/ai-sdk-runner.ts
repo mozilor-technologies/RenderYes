@@ -36,8 +36,12 @@ export function aiSdkRunner(
         ...(options.maxRetries !== undefined ? { maxRetries: options.maxRetries } : {}),
       });
 
+      let modelId: string | undefined;
       for await (const part of result.fullStream) {
         switch (part.type) {
+          case "finish-step":
+            modelId = part.response.modelId ?? modelId;
+            break;
           case "text-delta":
             if (part.text) yield { type: "text", delta: part.text };
             break;
@@ -60,6 +64,7 @@ export function aiSdkRunner(
                 inputTokens: part.totalUsage.inputTokens ?? 0,
                 outputTokens: part.totalUsage.outputTokens ?? 0,
               },
+              ...(modelId ? { modelId } : {}),
             };
             break;
         }

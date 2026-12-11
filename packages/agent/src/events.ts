@@ -18,6 +18,7 @@ export const AGENT_EVENT_TYPES = [
   "TOOL_CALL_START",
   "TOOL_CALL_END",
   "CARD",
+  "MISSION_PROGRESS",
   "RUN_ERROR",
   "RUN_FINISHED",
 ] as const;
@@ -40,6 +41,18 @@ export interface AgentCard {
   replaces?: string;
 }
 
+/** Where the guided steps stand, for the step rail. Mission mode only. */
+export interface AgentMissionProgress {
+  active: boolean;
+  steps: Array<{
+    id: string;
+    label: string;
+    status: "done" | "put-off" | "open" | "locked";
+  }>;
+  current?: string;
+  complete: boolean;
+}
+
 interface Frame {
   runId: string;
   timestamp: number;
@@ -59,6 +72,7 @@ export type AgentEvent =
       durationMs: number;
     })
   | (Frame & { type: "CARD"; card: AgentCard })
+  | (Frame & { type: "MISSION_PROGRESS"; progress: AgentMissionProgress })
   | (Frame & { type: "RUN_ERROR"; kind: AgentErrorKind; reason: string })
   | (Frame & { type: "RUN_FINISHED" });
 
@@ -93,6 +107,13 @@ export function parseAgentEvent(value: unknown): AgentEvent | undefined {
         );
       case "CARD":
         return isCard(value.card);
+      case "MISSION_PROGRESS":
+        return (
+          isRecord(value.progress) &&
+          typeof value.progress.active === "boolean" &&
+          Array.isArray(value.progress.steps) &&
+          typeof value.progress.complete === "boolean"
+        );
       case "RUN_ERROR":
         return (
           (AGENT_ERROR_KINDS as readonly unknown[]).includes(value.kind) &&

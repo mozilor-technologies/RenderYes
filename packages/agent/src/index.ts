@@ -6,6 +6,7 @@ export {
   readAgentEvents,
   type AgentCard,
   type AgentErrorKind,
+  type AgentMissionProgress,
   type AgentEvent,
   type AgentEventType,
 } from "./events.js";
@@ -28,7 +29,10 @@ export {
   type Agent,
   type AgentConfig,
   type AgentMode,
+  type MissionView,
   type ThreadItem,
+  type WakeInput,
+  type WakeRefusal,
 } from "./http.js";
 export {
   ROUND_CAP_REPLY,
@@ -36,6 +40,7 @@ export {
   type AgentTool,
   type AgentToolContext,
   type AgentToolOutcome,
+  type TurnInput,
 } from "./loop.js";
 export {
   createMemoryConversationStore,
@@ -53,3 +58,16 @@ export {
   type TurnRecord,
   type TurnTelemetry,
 } from "./records.js";
+export {
+  computeProgress,
+  readAnswer,
+  MISSION_TOOL_NAMES,
+  type MissionConfig,
+  type MissionFacts,
+  type MissionProgress,
+  type MissionRecord,
+  type MissionState,
+  type MissionStep,
+  type StepStatus,
+  type WaitingQuestion,
+} from "./mission.js";

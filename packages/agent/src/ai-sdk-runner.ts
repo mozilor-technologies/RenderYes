@@ -84,6 +84,14 @@ export function toModelMessages(messages: AgentMessage[]): ModelMessage[] {
         ? `${message.text}\n\n(Current page: ${message.page})`
         : message.text;
       out.push({ role: "user", content });
+    } else if (message.role === "event") {
+      // From the host's own code, not the person, but sent as an ordinary
+      // message so it never gains the authority of the instructions.
+      const data = message.data === undefined ? "" : ` ${JSON.stringify(message.data)}`;
+      out.push({
+        role: "user",
+        content: `(Update from the system: ${message.type}${data})`,
+      });
     } else if (message.role === "assistant") {
       const content = [
         ...(message.text ? [{ type: "text" as const, text: message.text }] : []),

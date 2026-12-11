@@ -6,6 +6,8 @@
  * - `GET {basePath}/conversation?id=…` answers with the visible thread, to
  *   restore it after a reload.
  *
+ * - `GET {basePath}/listen?id=…` streams turns of that conversation as they
+ *   happen, including ones the host started with `wake`, so another tab sees them.
  * - `GET {basePath}/admin/conversations` and `…/admin/conversations/{id}` give
  *   the owner every conversation with its tool inputs, outputs and turn
  *   records. Off unless the host supplies `requireAdmin`.
@@ -16,7 +18,19 @@
  * browser waits for the first to finish.
  */
 import { encodeAgentEvent, type AgentCard, type AgentEvent } from "./events.js";
-import { prepareTools, runTurn, type AgentTool } from "./loop.js";
+import { prepareTools, runTurn, type AgentTool, type TurnInput } from "./loop.js";
+import {
+  actionAllowed,
+  computeProgress,
+  MissionTurn,
+  newMissionRecord,
+  prepareMission,
+  type MissionConfig,
+  type MissionFacts,
+  type MissionProgress,
+  type MissionRecord,
+  type MissionState,
+} from "./mission.js";
 import {
   errorDetail,
   toTelemetry,
@@ -29,14 +43,16 @@ import type { AgentMessage, ModelRunner } from "./runner.js";
 import {
   createMemoryConversationStore,
   summarize,
+  type Conversation,
   type ConversationStore,
 } from "./store.js";
 
 export type AgentMode = "mission" | "free";
 
 export interface AgentConfig<Session> {
-  /** Stored for the modes that build on this core. */
+  /** `mission` needs `mission` config: steps the conversation works through. */
   mode: AgentMode;
+  mission?: MissionConfig<Session>;
   instructions: string;
   model: ModelRunner;
   /** The host's own session check. Throw to refuse the request. */
@@ -82,33 +98,202 @@ export interface AdminAccess {
   at: number;
 }
 
-export interface Agent {
+export interface Agent<Session = unknown> {
   mode: AgentMode;
   handle(request: Request): Promise<Response>;
+  /**
+   * Starts a turn without a message from the visitor, for something that
+   * happened elsewhere (a payment arrived, an email was verified). Open tabs on
+   * `/listen` see the turn. Resolves when the turn is over.
+   */
+  wake(input: WakeInput<Session>): Promise<{ ok: true; turnId: string } | WakeRefusal>;
+  /**
+   * Mission mode: whether a catalog action may run now, from where the
+   * owner's latest conversation stands. Pass it to the server's
+   * `allowExecution` hook so an out-of-order change is refused however it is
+   * called. Actions no step gates are always allowed.
+   */
+  missionAllows(input: { session: Session; actionId: string }): Promise<boolean>;
 }
+
+export interface WakeInput<Session> {
+  conversationId: string;
+  owner: string;
+  /** The session tools run under. The host builds it, since no visitor request exists. */
+  session: Session;
+  /** Passed to tools that need a request; a placeholder when absent. */
+  request?: Request;
+  event: { type: string; data?: unknown };
+}
+
+export type WakeRefusal = { ok: false; reason: "not-found" | "busy" | "invalid" };
 
 /** One entry of the visible thread. Tool calls and their results never appear. */
 export type ThreadItem =
   | { role: "user" | "assistant"; text: string; at: number }
   | { role: "card"; card: AgentCard; at: number };
 
+/** Mission mode: what the restore route adds, for the step rail and the pinned card. */
+export interface MissionView {
+  progress: MissionProgress;
+  pinned?: AgentCard;
+}
+
 export const MAX_TEXT_LENGTH = 2_000;
 const MAX_PAGE_LENGTH = 500;
 const MAX_BODY_BYTES = 64_000;
 const CONVERSATION_ID = /^[A-Za-z0-9_-]{1,64}$/;
+const EVENT_TYPE = /^[A-Za-z0-9_.-]{1,64}$/;
+const LISTEN_PING_MS = 25_000;
 const DEFAULT_PAGE = 50;
 const MAX_PAGE = 200;
 
-export function createAgent<Session>(config: AgentConfig<Session>): Agent {
+export function createAgent<Session>(config: AgentConfig<Session>): Agent<Session> {
   if (!config.instructions) throw new Error("createAgent: instructions are required");
   if (typeof config.conversationKey !== "function") {
     throw new Error("createAgent: conversationKey is required");
   }
+  if (config.mode === "mission" && !config.mission) {
+    throw new Error("createAgent: mission mode needs `mission` config");
+  }
   const store = config.store ?? createMemoryConversationStore();
   const prepared = prepareTools(config.tools ?? []);
+  const mission = config.mission ? prepareMission(config.mission) : undefined;
   const basePath = (config.basePath ?? "/api/agent").replace(/\/+$/, "");
-  // shortcut: per-process lock; with several server processes, use a shared lock.
+  // shortcut: per-process lock and listeners; with several server processes,
+  // use a shared lock and a shared channel (Redis, Postgres LISTEN).
   const running = new Set<string>();
+  const listeners = new Map<string, Set<(event: AgentEvent) => void>>();
+
+  const broadcast = (conversationId: string, event: AgentEvent) => {
+    for (const listener of listeners.get(conversationId) ?? []) {
+      try {
+        listener(event);
+      } catch {
+        // a closed listener; it removes itself on cancel
+      }
+    }
+  };
+
+  async function missionFacts(
+    session: Session,
+    state: MissionState,
+    request?: Request,
+  ): Promise<MissionFacts> {
+    try {
+      return (await mission?.config.facts?.(session, state)) ?? {};
+    } catch (error) {
+      if (request) config.onError?.(error, request);
+      return {};
+    }
+  }
+
+  /**
+   * One turn, whoever started it. The caller has taken the conversation's
+   * lock; this releases it. The record and the mission are saved even when
+   * the turn fails.
+   */
+  async function executeTurn(args: {
+    conversation: Conversation;
+    session: Session;
+    request: Request;
+    input: TurnInput;
+    trigger: TurnRecord["trigger"];
+    emit?: (event: AgentEvent) => void;
+    isOpen: () => boolean;
+  }): Promise<string> {
+    const { conversation, request, input } = args;
+    const runId = `run-${globalThis.crypto.randomUUID()}`;
+    const reportError = (error: unknown) => config.onError?.(error, request);
+    const emit = (event: AgentEvent) => {
+      args.emit?.(event);
+      broadcast(conversation.id, event);
+    };
+    const page = input.kind === "message" ? input.page : undefined;
+    const record: TurnRecord = {
+      turnId: runId,
+      conversationId: conversation.id,
+      owner: conversation.owner,
+      startedAt: Date.now(),
+      endedAt: 0,
+      outcome: "failed",
+      visitorLeft: false,
+      trigger: args.trigger,
+      ...(page ? { page } : {}),
+      inputTokens: 0,
+      outputTokens: 0,
+      modelCalls: [],
+      toolCalls: [],
+    };
+    let missionTurn: MissionTurn<Session> | undefined;
+    try {
+      emit({
+        type: "RUN_STARTED",
+        runId,
+        timestamp: Date.now(),
+        conversationId: conversation.id,
+        turnId: runId,
+      });
+      if (mission) {
+        const saved: MissionRecord = conversation.mission ?? newMissionRecord(mission);
+        const facts = await missionFacts(args.session, saved.state, request);
+        missionTurn = new MissionTurn(mission, saved, facts);
+        if (missionTurn.stuck) record.stuck = true;
+      }
+      await runTurn(
+        {
+          instructions: config.instructions,
+          model: config.model,
+          tools: config.tools ?? [],
+          store,
+          maxRounds: config.maxRounds ?? 6,
+          historyTurns: config.historyTurns ?? 20,
+          turnTimeoutMs: config.turnTimeoutMs ?? 60_000,
+          reportError,
+        },
+        prepared,
+        {
+          conversation,
+          session: args.session,
+          request,
+          input,
+          ...(missionTurn ? { mission: missionTurn } : {}),
+          runId,
+          emit,
+          record,
+        },
+      );
+    } catch (error) {
+      record.outcome = "failed";
+      record.error = errorDetail(error);
+      reportError(error);
+      emit({
+        type: "RUN_ERROR",
+        runId,
+        timestamp: Date.now(),
+        kind: "failed",
+        reason: "Something went wrong on our side. Please try again.",
+      });
+    } finally {
+      if (missionTurn) {
+        Object.assign(record, missionTurn.finish());
+        try {
+          await store.saveMission(
+            conversation.id,
+            conversation.owner,
+            missionTurn.record,
+          );
+        } catch (error) {
+          reportError(error);
+        }
+      }
+      record.endedAt = Date.now();
+      record.visitorLeft = !args.isOpen();
+      await finishRecord(record, request);
+      running.delete(conversation.id);
+    }
+    return runId;
+  }
 
   async function owner(
     request: Request,
@@ -167,91 +352,35 @@ export function createAgent<Session>(config: AgentConfig<Session>): Agent {
     }
     running.add(conversation.id);
 
-    const runId = `run-${globalThis.crypto.randomUUID()}`;
     const encoder = new TextEncoder();
-    const reportError = (error: unknown) => config.onError?.(error, request);
-    const record: TurnRecord = {
-      turnId: runId,
-      conversationId: conversation.id,
-      owner: who.key,
-      startedAt: Date.now(),
-      endedAt: 0,
-      outcome: "failed",
-      visitorLeft: false,
-      ...(page ? { page: page as string } : {}),
-      inputTokens: 0,
-      outputTokens: 0,
-      modelCalls: [],
-      toolCalls: [],
-    };
     let open = true;
     const stream = new ReadableStream<Uint8Array>({
       cancel() {
         open = false;
       },
       async start(controller) {
-        const emit = (event: AgentEvent) => {
-          if (!open) return;
-          try {
-            controller.enqueue(encoder.encode(encodeAgentEvent(event)));
-          } catch {
-            // The visitor went away. The turn still finishes and is saved, so
-            // the thread is whole when they come back.
-            open = false;
-          }
-        };
-        emit({
-          type: "RUN_STARTED",
-          runId,
-          timestamp: Date.now(),
-          conversationId: conversation.id,
-          turnId: runId,
+        await executeTurn({
+          conversation,
+          session: who.session,
+          request,
+          input: { kind: "message", text, ...(page ? { page: page as string } : {}) },
+          trigger: "visitor",
+          emit: (event) => {
+            if (!open) return;
+            try {
+              controller.enqueue(encoder.encode(encodeAgentEvent(event)));
+            } catch {
+              // The visitor went away. The turn still finishes and is saved, so
+              // the thread is whole when they come back.
+              open = false;
+            }
+          },
+          isOpen: () => open,
         });
         try {
-          await runTurn(
-            {
-              instructions: config.instructions,
-              model: config.model,
-              tools: config.tools ?? [],
-              store,
-              maxRounds: config.maxRounds ?? 6,
-              historyTurns: config.historyTurns ?? 20,
-              turnTimeoutMs: config.turnTimeoutMs ?? 60_000,
-              reportError,
-            },
-            prepared,
-            {
-              conversation,
-              session: who.session,
-              request,
-              text,
-              ...(page ? { page: page as string } : {}),
-              runId,
-              emit,
-              record,
-            },
-          );
-        } catch (error) {
-          record.outcome = "failed";
-          record.error = errorDetail(error);
-          reportError(error);
-          emit({
-            type: "RUN_ERROR",
-            runId,
-            timestamp: Date.now(),
-            kind: "failed",
-            reason: "Something went wrong on our side. Please try again.",
-          });
-        } finally {
-          record.endedAt = Date.now();
-          record.visitorLeft = !open;
-          await finishRecord(record, request);
-          running.delete(conversation.id);
-          try {
-            controller.close();
-          } catch {
-            // already closed by the visitor going away
-          }
+          controller.close();
+        } catch {
+          // already closed by the visitor going away
         }
       },
     });
@@ -325,16 +454,124 @@ export function createAgent<Session>(config: AgentConfig<Session>): Agent {
       return json(400, { ok: false, error: "That conversation id is not valid." });
     const found = await store.load(id, who.key);
     if (!found) return json(404, { ok: false, error: "Conversation not found." });
+    let missionView: MissionView | undefined;
+    if (mission) {
+      const saved = found.mission ?? newMissionRecord(mission);
+      const facts = await missionFacts(who.session, saved.state, request);
+      let pinned: AgentCard | undefined;
+      try {
+        pinned = await mission.config.pinned?.(saved.state);
+      } catch (error) {
+        config.onError?.(error, request);
+      }
+      missionView = {
+        progress: computeProgress(mission, saved, facts),
+        ...(pinned ? { pinned: { ...pinned, pinned: true } } : {}),
+      };
+    }
     return json(200, {
       ok: true,
       conversationId: found.id,
       running: running.has(found.id),
       items: visibleThread(found.messages),
+      ...(missionView ? { mission: missionView } : {}),
     });
+  }
+
+  async function listen(request: Request, url: URL): Promise<Response> {
+    const who = await owner(request);
+    if (who instanceof Response) return who;
+    const id = url.searchParams.get("id");
+    if (!isConversationId(id))
+      return json(400, { ok: false, error: "That conversation id is not valid." });
+    if (!(await store.load(id, who.key))) {
+      return json(404, { ok: false, error: "Conversation not found." });
+    }
+    const encoder = new TextEncoder();
+    let listener: ((event: AgentEvent) => void) | undefined;
+    let ping: ReturnType<typeof setInterval> | undefined;
+    const stop = () => {
+      if (listener) listeners.get(id)?.delete(listener);
+      if (listeners.get(id)?.size === 0) listeners.delete(id);
+      if (ping) clearInterval(ping);
+    };
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        const write = (text: string) => {
+          try {
+            controller.enqueue(encoder.encode(text));
+          } catch {
+            stop();
+          }
+        };
+        listener = (event) => write(encodeAgentEvent(event));
+        if (!listeners.has(id)) listeners.set(id, new Set());
+        listeners.get(id)!.add(listener);
+        write(": listening\n\n");
+        // A comment line now and then keeps proxies from closing an idle stream.
+        ping = setInterval(() => write(": ping\n\n"), LISTEN_PING_MS);
+        // Node only: an idle listener must not keep the process alive.
+        (ping as unknown as { unref?: () => void }).unref?.();
+      },
+      cancel: stop,
+    });
+    return new Response(stream, {
+      status: 200,
+      headers: {
+        "content-type": "text/event-stream; charset=utf-8",
+        "cache-control": "no-cache, no-transform",
+        "x-accel-buffering": "no",
+      },
+    });
+  }
+
+  async function wake(input: WakeInput<Session>) {
+    const refuse = (reason: WakeRefusal["reason"]): WakeRefusal => ({
+      ok: false,
+      reason,
+    });
+    if (
+      !isConversationId(input.conversationId) ||
+      !EVENT_TYPE.test(input.event?.type ?? "")
+    ) {
+      return refuse("invalid");
+    }
+    const found = await store.load(input.conversationId, input.owner);
+    if (!found) return refuse("not-found");
+    if (running.has(found.id)) return refuse("busy");
+    running.add(found.id);
+    const request =
+      input.request ??
+      new Request(`http://agent.invalid${basePath}/wake`, { method: "POST" });
+    const turnId = await executeTurn({
+      conversation: found,
+      session: input.session,
+      request,
+      input: {
+        kind: "event",
+        type: input.event.type,
+        ...(input.event.data !== undefined ? { data: input.event.data } : {}),
+      },
+      trigger: "wake",
+      isOpen: () => true,
+    });
+    return { ok: true as const, turnId };
+  }
+
+  async function missionAllows(input: { session: Session; actionId: string }) {
+    if (!mission || !mission.gatedActions.has(input.actionId)) return true;
+    const key = config.conversationKey(input.session);
+    if (!key) return false;
+    const latest = await store.latest(key);
+    if (!latest?.mission) return false;
+    const facts = await missionFacts(input.session, latest.mission.state);
+    return actionAllowed(mission, latest.mission, facts, input.actionId);
   }
 
   return {
     mode: config.mode,
+    wake,
+    missionAllows,
     async handle(request) {
       const url = new URL(request.url);
       const path = url.pathname.replace(/\/+$/, "");
@@ -347,6 +584,11 @@ export function createAgent<Session>(config: AgentConfig<Session>): Agent {
         const adminBase = `${basePath}/admin/conversations`;
         if (path === adminBase || path.startsWith(`${adminBase}/`)) {
           return await admin(request, url, path.slice(adminBase.length));
+        }
+        if (path === `${basePath}/listen`) {
+          return request.method === "GET"
+            ? await listen(request, url)
+            : methodNotAllowed("GET");
         }
         if (path === `${basePath}/conversation`) {
           return request.method === "GET"
@@ -368,7 +610,7 @@ export function visibleThread(messages: AgentMessage[]): ThreadItem[] {
     if (message.role === "tool") {
       for (const card of message.cards)
         items.push({ role: "card", card, at: message.at });
-    } else if (message.text) {
+    } else if (message.role !== "event" && message.text) {
       items.push({ role: message.role, text: message.text, at: message.at });
     }
   }

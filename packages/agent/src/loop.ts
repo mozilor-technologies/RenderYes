@@ -18,6 +18,7 @@
 import type { ErrorObject, ValidateFunction } from "ajv";
 import Ajv2020 from "ajv/dist/2020.js";
 import type { AgentCard, AgentEvent } from "./events.js";
+import { MISSION_TOOL_NAMES, type MissionTurn } from "./mission.js";
 import { errorDetail, type TurnRecord } from "./records.js";
 import type {
   AgentMessage,
@@ -71,12 +72,18 @@ export interface TurnSettings<Session> {
   reportError: (error: unknown) => void;
 }
 
+/** What started a turn: the visitor's message, or an event from the host's code. */
+export type TurnInput =
+  | { kind: "message"; text: string; page?: string }
+  | { kind: "event"; type: string; data?: unknown };
+
 export interface Turn<Session> {
   conversation: Conversation;
   session: Session;
   request: Request;
-  text: string;
-  page?: string;
+  input: TurnInput;
+  /** Mission mode only. */
+  mission?: MissionTurn<Session>;
   runId: string;
   emit: (event: AgentEvent) => void;
   /** Filled in as the turn runs; the caller sets its end and saves it. */
@@ -105,6 +112,9 @@ export function prepareTools<Session>(tools: readonly AgentTool<Session>[]): {
     if (!TOOL_NAME.test(tool.name))
       throw new Error(`Tool name "${tool.name}" is not allowed`);
     if (byName.has(tool.name)) throw new Error(`Tool "${tool.name}" is registered twice`);
+    if (MISSION_TOOL_NAMES.includes(tool.name)) {
+      throw new Error(`Tool name "${tool.name}" is reserved for mission mode`);
+    }
     byName.set(tool.name, { tool, validate: ajv.compile(tool.inputSchema) });
   }
   return {
@@ -129,14 +139,40 @@ export async function runTurn<Session>(
   const save = (messages: AgentMessage[]) =>
     store.append(conversation.id, conversation.owner, messages);
 
-  const userMessage: AgentMessage = {
-    role: "user",
-    text: turn.text,
-    ...(turn.page ? { page: turn.page } : {}),
-    at: Date.now(),
-  };
+  const { input, mission } = turn;
+  // A waiting question or the host's reader gets the message before the model.
+  if (mission && input.kind === "message") mission.readMessage(input.text);
+  const userMessage: AgentMessage =
+    input.kind === "message"
+      ? {
+          role: "user",
+          text: input.text,
+          ...(input.page ? { page: input.page } : {}),
+          at: Date.now(),
+        }
+      : {
+          role: "event",
+          type: input.type,
+          ...(input.data !== undefined ? { data: input.data } : {}),
+          at: Date.now(),
+        };
   // Saved before the model runs, so a failed turn still keeps what was asked.
   await save([userMessage]);
+
+  /** Sends where the mission stands, and the pinned card when the state changed. */
+  const announce = async (stateChanged: boolean) => {
+    if (!mission) return;
+    if (stateChanged && mission.prepared.config.pinned) {
+      try {
+        const card = await mission.prepared.config.pinned(mission.record.state);
+        if (card) send({ type: "CARD", card: { ...card, pinned: true } });
+      } catch (error) {
+        settings.reportError(error);
+      }
+    }
+    send({ type: "MISSION_PROGRESS", progress: mission.progress() });
+  };
+  await announce(mission?.takeChange() ?? false);
   const history = [
     ...trimHistory(conversation.messages, settings.historyTurns),
     userMessage,
@@ -176,9 +212,11 @@ export async function runTurn<Session>(
 
       try {
         for await (const part of model.run({
-          instructions: settings.instructions,
+          instructions: mission
+            ? `${settings.instructions}\n\n${mission.instructions()}`
+            : settings.instructions,
           messages: withoutCards(history),
-          tools: prepared.specs,
+          tools: toolsFor(prepared, mission),
           signal: controller.signal,
         })) {
           if (part.type === "text") {
@@ -269,6 +307,7 @@ export async function runTurn<Session>(
       const toolMessage: AgentMessage = { role: "tool", results, cards, at: Date.now() };
       await save([assistant, toolMessage]);
       history.push(assistant, toolMessage);
+      if (mission?.takeChange()) await announce(true);
     }
 
     if (timedOut) {
@@ -303,8 +342,16 @@ async function runTool<Session>(
     cards: [],
     ...(error ? { error } : {}),
   });
+  const { mission } = turn;
+  if (mission?.isBuiltin(call.name)) {
+    const outcome = mission.runBuiltin(call.name, call.input);
+    return { result: { id: call.id, name: call.name, ...outcome }, cards: [] };
+  }
   const entry = prepared.byName.get(call.name);
   if (!entry) return fail({ error: `There is no tool named "${call.name}".` });
+  if (mission && !mission.openTools([call.name]).has(call.name)) {
+    return fail({ error: `"${call.name}" is not available at this step.` });
+  }
   if (!entry.validate(call.input)) {
     return fail({
       error: "The input was not valid.",
@@ -334,6 +381,19 @@ async function runTool<Session>(
   }
 }
 
+/** The tools the model is offered this round: in mission mode, only those open now. */
+function toolsFor<Session>(
+  prepared: ReturnType<typeof prepareTools<Session>>,
+  mission: MissionTurn<Session> | undefined,
+): ModelToolSpec[] {
+  if (!mission) return prepared.specs;
+  const open = mission.openTools(prepared.byName.keys());
+  return [
+    ...prepared.specs.filter((spec) => open.has(spec.name)),
+    ...mission.builtinSpecs(),
+  ];
+}
+
 /**
  * The last `turns` turns, each starting at a person's message so no tool
  * result is cut off from its call. Tool results older than the last two turns
@@ -341,7 +401,7 @@ async function runTool<Session>(
  */
 export function trimHistory(messages: AgentMessage[], turns: number): AgentMessage[] {
   const userIndexes = messages.flatMap((message, index) =>
-    message.role === "user" ? [index] : [],
+    message.role === "user" || message.role === "event" ? [index] : [],
   );
   const start = userIndexes.length > turns ? userIndexes[userIndexes.length - turns]! : 0;
   const recentFrom = userIndexes.length >= 2 ? userIndexes[userIndexes.length - 2]! : 0;

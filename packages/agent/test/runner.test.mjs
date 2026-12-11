@@ -28,6 +28,14 @@ const sample = {
       replaces: "card1",
     },
   },
+  MISSION_PROGRESS: {
+    progress: {
+      active: true,
+      steps: [{ id: "a", label: "A", status: "open" }],
+      current: "a",
+      complete: false,
+    },
+  },
   RUN_ERROR: { kind: "model", reason: "Something went wrong." },
   RUN_FINISHED: {},
 };

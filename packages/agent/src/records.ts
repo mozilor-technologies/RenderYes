@@ -44,6 +44,13 @@ export interface TurnRecord {
   outcome: TurnOutcome;
   /** The visitor's connection closed before the turn ended: a drop-off signal. */
   visitorLeft: boolean;
+  /** Who started the turn: the visitor's message, or the host's `wake`. */
+  trigger: "visitor" | "wake";
+  /** Mission mode: the step being worked on when the turn started and ended. */
+  stepBefore?: string;
+  stepAfter?: string;
+  /** Mission mode: the turn started after several turns without progress. */
+  stuck?: boolean;
   page?: string;
   inputTokens: number;
   outputTokens: number;

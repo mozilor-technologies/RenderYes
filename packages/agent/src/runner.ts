@@ -44,6 +44,13 @@ export type AgentMessage =
     }
   | { role: "assistant"; text: string; toolCalls: ToolCallRecord[]; at: number }
   | {
+      /** Something that happened outside the conversation, from the host's code. */
+      role: "event";
+      type: string;
+      data?: unknown;
+      at: number;
+    }
+  | {
       role: "tool";
       results: ToolResultRecord[];
       /** Cards the tools produced, kept for restoring the thread. */

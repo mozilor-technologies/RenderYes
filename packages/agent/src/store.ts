@@ -1,3 +1,4 @@
+import type { MissionRecord } from "./mission.js";
 import type { TurnOutcome, TurnRecord } from "./records.js";
 import type { AgentMessage } from "./runner.js";
 
@@ -8,6 +9,8 @@ export interface Conversation {
   messages: AgentMessage[];
   /** One record per turn, for the owner. Never shown to the model. */
   turns: TurnRecord[];
+  /** Mission mode only: where the guided steps stand. */
+  mission?: MissionRecord;
   createdAt: number;
   lastActivityAt: number;
 }
@@ -49,6 +52,9 @@ export interface ConversationStore {
   /** Appends in order. Several messages in one call are written together. */
   append(id: string, owner: string, messages: AgentMessage[]): Promise<void>;
   recordTurn(id: string, owner: string, record: TurnRecord): Promise<void>;
+  saveMission(id: string, owner: string, mission: MissionRecord): Promise<void>;
+  /** The owner's most recently active conversation, for checks made outside a turn. */
+  latest(owner: string): Promise<Conversation | undefined>;
   /** Newest activity first. */
   list(
     query: ConversationQuery,
@@ -73,6 +79,7 @@ export function createMemoryConversationStore(
     ...held,
     messages: [...held.messages],
     turns: [...held.turns],
+    ...(held.mission ? { mission: structuredClone(held.mission) } : {}),
   });
   const owned = (id: string, owner: string) => {
     const held = conversations.get(id);
@@ -112,6 +119,21 @@ export function createMemoryConversationStore(
       const held = owned(id, owner);
       held.turns.push(record);
       held.lastActivityAt = Math.max(held.lastActivityAt, record.endedAt);
+    },
+    async saveMission(id, owner, mission) {
+      owned(id, owner).mission = structuredClone(mission);
+    },
+    async latest(owner) {
+      let found: Conversation | undefined;
+      for (const held of conversations.values()) {
+        if (
+          held.owner === owner &&
+          (!found || held.lastActivityAt >= found.lastActivityAt)
+        ) {
+          found = held;
+        }
+      }
+      return found ? copy(found) : undefined;
     },
     async list(query) {
       const parsed = Number(query.cursor ?? 0);

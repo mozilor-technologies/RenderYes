@@ -30,6 +30,11 @@ import type { Conversation, ConversationStore } from "./store.js";
 
 export interface AgentToolContext<Session> {
   session: Session;
+  /**
+   * The visitor's own request, for tools that call RenderYes's server: it
+   * resolves the session from the request itself. Its body is already read.
+   */
+  request: Request;
   conversationId: string;
   /** Aborted when the turn times out. */
   signal: AbortSignal;
@@ -68,6 +73,7 @@ export interface TurnSettings<Session> {
 export interface Turn<Session> {
   conversation: Conversation;
   session: Session;
+  request: Request;
   text: string;
   page?: string;
   runId: string;
@@ -153,7 +159,7 @@ export async function runTurn<Session>(
       try {
         for await (const part of model.run({
           instructions: settings.instructions,
-          messages: history,
+          messages: withoutCards(history),
           tools: prepared.specs,
           signal: controller.signal,
         })) {
@@ -267,6 +273,7 @@ async function runTool<Session>(
       Promise.resolve(
         entry.tool.run(call.input, {
           session: turn.session,
+          request: turn.request,
           conversationId: turn.conversation.id,
           signal,
         }),
@@ -305,6 +312,17 @@ export function trimHistory(messages: AgentMessage[], turns: number): AgentMessa
           })),
         }
       : message,
+  );
+}
+
+/**
+ * Cards carry the view's data for the visitor's screen. They are stripped here,
+ * at the boundary, so no runner (ours or a host's) is ever handed a value the
+ * model was not meant to see.
+ */
+function withoutCards(messages: AgentMessage[]): AgentMessage[] {
+  return messages.map((message) =>
+    message.role === "tool" ? { ...message, cards: [] } : message,
   );
 }
 

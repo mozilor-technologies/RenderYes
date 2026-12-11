@@ -41,3 +41,4 @@ export {
   type Conversation,
   type ConversationStore,
 } from "./store.js";
+export { showView, type ComposesViews, type ShowViewOptions } from "./show-view.js";

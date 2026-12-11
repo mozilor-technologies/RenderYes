@@ -167,6 +167,7 @@ export function createAgent<Session>(config: AgentConfig<Session>): Agent {
             {
               conversation,
               session: who.session,
+              request,
               text,
               ...(page ? { page: page as string } : {}),
               runId,

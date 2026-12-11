@@ -1,6 +1,6 @@
 {
   "name": "@renderyes/agent",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "private": true,
   "description": "A conversation agent that uses RenderYes views as its tools.",
   "license": "MIT",
@@ -49,6 +49,7 @@
     "lint": "echo \"(no lint configured yet)\""
   },
   "dependencies": {
+    "@renderyes/server": "workspace:*",
     "ajv": "^8.20.0"
   },
   "peerDependencies": {
@@ -60,6 +61,7 @@
     }
   },
   "devDependencies": {
+    "@renderyes/site-sdk": "workspace:*",
     "ai": "^7.1.4"
   }
 }

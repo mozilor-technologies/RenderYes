@@ -67,10 +67,16 @@ importers:
 
   packages/agent:
     dependencies:
+      '@renderyes/server':
+        specifier: workspace:*
+        version: link:../server
       ajv:
         specifier: ^8.20.0
         version: 8.20.0
     devDependencies:
+      '@renderyes/site-sdk':
+        specifier: workspace:*
+        version: link:../site-sdk
       ai:
         specifier: ^7.1.4
         version: 7.1.5(zod@4.4.3)

@@ -19,7 +19,15 @@ const sample = {
   TEXT_MESSAGE_END: { messageId: "m1" },
   TOOL_CALL_START: { toolCallId: "x1", toolName: "lookup" },
   TOOL_CALL_END: { toolCallId: "x1", toolName: "lookup", ok: true, durationMs: 4 },
-  CARD: { card: { id: "card1", surfaceId: "s1", messages: [], pinned: false } },
+  CARD: {
+    card: {
+      id: "card2",
+      surfaceId: "s1",
+      messages: [],
+      pinned: false,
+      replaces: "card1",
+    },
+  },
   RUN_ERROR: { kind: "model", reason: "Something went wrong." },
   RUN_FINISHED: {},
 };
@@ -44,6 +52,11 @@ test("the parser rejects unknown types and malformed fields", () => {
     undefined,
   );
   assert.equal(parseAgentEvent({ type: "CARD", ...frame, card: { id: "c" } }), undefined);
+  const card = { id: "c", surfaceId: "s", messages: [], pinned: false };
+  assert.equal(
+    parseAgentEvent({ type: "CARD", ...frame, card: { ...card, replaces: 4 } }),
+    undefined,
+  );
   assert.equal(
     parseAgentEvent({ type: "RUN_FINISHED", runId: "", timestamp: 1 }),
     undefined,

@@ -36,6 +36,8 @@ export interface AgentCard {
   messages: unknown[];
   /** A pinned card stays in place and updates, rather than joining the thread. */
   pinned: boolean;
+  /** A revised view: the id of the card this one takes the place of. */
+  replaces?: string;
 }
 
 interface Frame {
@@ -136,7 +138,8 @@ function isCard(value: unknown): value is AgentCard {
     isString(value.id) &&
     isString(value.surfaceId) &&
     Array.isArray(value.messages) &&
-    typeof value.pinned === "boolean"
+    typeof value.pinned === "boolean" &&
+    (value.replaces === undefined || isString(value.replaces))
   );
 }
 

@@ -362,3 +362,28 @@ test("tool names are checked when the agent is created", () => {
   assert.throws(() => setup({ rounds: [], tools: [tool("has space")] }), /not allowed/);
   assert.throws(() => setup({ rounds: [], tools: [tool("a"), tool("a")] }), /twice/);
 });
+
+test("cards never reach the model runner", async () => {
+  const draw = {
+    name: "draw",
+    description: "Draws.",
+    inputSchema: { type: "object" },
+    run: () => ({
+      result: { shown: true },
+      cards: [
+        { id: "k", surfaceId: "s", messages: [{ value: "private-row" }], pinned: false },
+      ],
+    }),
+  };
+  const { agent, model } = setup({
+    tools: [draw],
+    rounds: [[call("d", "draw", {})], [text("done")], [text("again")]],
+  });
+  const first = await events(await agent.handle(post({ text: "draw" })));
+  await events(
+    await agent.handle(post({ text: "more", conversationId: first[0].conversationId })),
+  );
+  for (const seen of model.calls) {
+    assert.equal(JSON.stringify(seen.messages).includes("private-row"), false);
+  }
+});

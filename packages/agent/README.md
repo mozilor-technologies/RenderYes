@@ -122,6 +122,7 @@ createAgent({
     ],
     facts: (session, state) => loadFacts(session),
     pinned: (state) => previewCard(state),
+    afterwards: "Now help them use their workspace.",
   },
   // ...
 });
@@ -139,6 +140,13 @@ createAgent({
 - Built-in tools: `start_mission`, `update_state`, `ask` (marks a question so
   the next message is read for a yes/no, an email, or a choice, by code) and
   `put_off`.
+- **Before and after.** Until the model calls `start_mission` (or with
+  `startsActive`), the agent talks freely. Once every step is done it carries
+  on freely in the same conversation: what was gathered is fixed, the built-in
+  tools and step tools close, and the model gets `afterwards` and the gathered
+  state in place of the steps. `MISSION_PROGRESS` reports `complete: true`, so
+  the page can put the step rail away. A finished mission is never marked
+  stuck.
 - `readFirst(text, state)` reads a message before the model does.
 - `agent.missionAllows({ session, actionId })` says whether a step-gated
   action may run. Pass it to the server's `allowExecution` hook.
@@ -225,5 +233,6 @@ the page and the agent share an origin.
 | `basePath`                  | `/api/agent`                                                               |
 | `limits.requests`           | 20 a minute per owner                                                      |
 | `stuckAfterTurns` (mission) | 4 turns without progress, then the model is told to offer help             |
+| `afterwards` (mission)      | "Help the person with whatever they ask next."                             |
 
 The shipped `.d.ts` files document each field in context.

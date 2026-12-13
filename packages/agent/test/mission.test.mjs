@@ -459,6 +459,47 @@ test("records carry the steps before and after, and the stuck flag after quiet t
   assert.match(model.calls.at(-1).instructions, /not moved for several turns/);
 });
 
+test("once every step is done the conversation carries on freely", async () => {
+  const { agent, model, facts, feed, store } = setup({
+    mission: {
+      startsActive: true,
+      stuckAfterTurns: 2,
+      afterwards: "You now help them read their dashboard.",
+    },
+    rounds: [
+      [
+        call("w", "update_state", {
+          changes: { team: "acme", plan: "free" },
+        }),
+      ],
+      [text("Thanks, now verify your email.")],
+      [call("u", "update_state", { changes: { team: "other-team" } })],
+      [text("That's already set up.")],
+      ...Array.from({ length: 3 }, () => [text("Here is your dashboard.")]),
+    ],
+  });
+  const first = await turn(agent, { text: "acme, free plan" });
+  const id = first[0].conversationId;
+  facts.emailVerified = true;
+  facts.applied = true;
+
+  const second = await turn(agent, { text: "change my team name", conversationId: id });
+  const done = model.calls[2];
+  assert.deepEqual(toolNames(done), ["help"], "mission tools and step tools close");
+  assert.match(done.instructions, /all done/);
+  assert.match(done.instructions, /read their dashboard/);
+  assert.doesNotMatch(done.instructions, /Guided steps|Current step/);
+  assert.match(model.calls[3].messages.at(-1).results[0].output.error, /no tool named/);
+  assert.equal((await store.get(id)).mission.state.team, "acme");
+  const progress = second.filter((e) => e.type === "MISSION_PROGRESS").at(-1).progress;
+  assert.equal(progress.complete, true);
+
+  for (let i = 0; i < 3; i++)
+    await turn(agent, { text: "and this?", conversationId: id });
+  assert.equal(feed.at(-1).stuck, undefined, "a finished mission is never stuck");
+  assert.doesNotMatch(model.calls.at(-1).instructions, /not moved/);
+});
+
 test("the restore route returns where the mission stands and the pinned card", async () => {
   const { agent } = setup({
     mission: { startsActive: true },

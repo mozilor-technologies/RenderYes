@@ -1,5 +1,61 @@
 # @renderyes/core
 
+## 0.3.0
+
+### Minor Changes
+
+- d881ac9: A visitor's press can run a write the host registered beside its reads. The
+  capability catalog gains `actions` — `defineAction` / `compileActions` in
+  `@renderyes/capability-catalog/server` — each with a purpose, a closed input
+  schema, declared session keys, sources, and a policy (`authentication`,
+  `requiredPermissions`, `confirm`). The planner manifest never carries them. A
+  component's declared action may say which catalog action it `runs`; the browser
+  then posts the press to the new visitor route `POST /api/actions`, and `act()`
+  resolves to the service's answer. The server checks the published UI catalog
+  wired that component and name to the action, resolves the session, validates
+  the input, resolves identity from the session only, honours the host's veto,
+  and — for `confirm: true` — answers first with a single-use token bound to the
+  visitor and the exact input. Every run, refusal and failure is reported to the
+  new `host.auditAction` hook and awaited; a host without one gets no actions.
+  `ViewServerConfig` gains `actionRuntimes` and `actionConfirmations`; the publish
+  summary reports `actionCount` and `unboundActions`. PRODUCT.md records the
+  decision.
+- d881ac9: A rendered component can carry what a visitor does from it back to the host.
+  A component declares `actions` (`defineView` / `defineHostComponent`), raises
+  one from inside with `useViewAction(name, context)`, and the host receives it
+  through `onAction` on `ViewProvider` or `ViewSurface` as
+  `{ name, surfaceId, sourceComponentId, timestamp, context }`. The service takes
+  no part: composition stays read-only, the planner never sets or calls an
+  action, and an undeclared name is dropped with a console warning. Declared
+  actions are carried on the component definition, published in the site
+  manifest, and included in the registration fingerprint.
+- 394855b: Pasted prompts: a configurable length ceiling and the visitor's website address, read by code.
+
+  - **Server:** `ViewServerConfig.maxPromptLength` raises or lowers the prompt ceiling (default
+    `MAX_PROMPT_LENGTH`, 2000 characters). It is checked at construction and enforced before any
+    provider is called, on the batch and streamed routes alike. An over-limit prompt throws
+    `PromptTooLongError`: a `400` with `kind: "prompt-too-long"`, or a `RUN_ERROR` of that kind.
+  - **Server:** `ViewServerConfig.promptExtraction: { websiteAddress: true | { ignoreHosts } }`
+    returns the one website a prompt names as `extracted.websiteAddress` on a successful compose
+    or reopen, and on `RUN_FINISHED`. Off by default. It is never in the plan, props, the planner
+    contract, `onComposeMetrics` or `onModelCall`.
+  - **Core:** `extractWebsiteAddress` and `normalizeWebsiteAddress`: deterministic, origin only,
+    `http(s)` only, no credentials, email addresses, IP literals or `localhost`, and nothing when
+    two sites are named. `RUN_FINISHED` gains an optional `extracted`.
+  - **React:** `useViewCompose().extracted` holds the value for a host's handover link, re-checked
+    on arrival. A fresh compose or reopen replaces it, a revision naming no site keeps it, and
+    `reset` clears it. A new `errorKind`, `"prompt-too-long"`, tells the visitor to shorten a paste
+    instead of saying the failure is not about their question.
+
+  See "Pasted text, prompt length, and values read from a prompt" in `docs/PRODUCT.md` and
+  `docs/INTEGRATION.md` §2.3.
+
+- 25589c0: Show the visitor what a view was built from, and ask only for what is missing.
+
+  - Every composed view now carries `understood`: each argument or filter field with declared values that its requests use, the values in effect, and the visitor's words that matched none of them (`notFound`, e.g. "Texas" against a region list without it). It is derived in code from the validated plan and the catalog, travels in the `__renderyes` envelope and on `ComposeResult`, and `ViewWorkspace` renders it as an editable "Based on" row (`ViewUnderstood`).
+  - New refine operation `setInput` changes one of those inputs with no model call. It refuses any input without declared values (identity and session keys included) and any value outside the declared list; `refineComposedView` now also validates params against the capability's full input schema.
+  - A required argument with declared values that the visitor did not state is asked for: a `needs-clarification` result with the declared values as `options` and `input` naming the field and a held plan. Nothing is fetched until the visitor picks; `answerClarification` applies the pick as a `setInput`. System One leaves such an argument out of its draft instead of deferring, and the planner contract lets a model leave it out instead of guessing.
+
 ## 0.2.0
 
 ### Minor Changes

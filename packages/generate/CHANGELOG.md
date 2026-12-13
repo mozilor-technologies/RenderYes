@@ -1,5 +1,21 @@
 # @renderyes/generate
 
+## 0.3.0
+
+### Patch Changes
+
+- Updated dependencies [d881ac9]
+- Updated dependencies [d881ac9]
+- Updated dependencies [d881ac9]
+- Updated dependencies [d881ac9]
+- Updated dependencies [394855b]
+- Updated dependencies [1f24415]
+- Updated dependencies [25589c0]
+  - @renderyes/capability-catalog@0.3.0
+  - @renderyes/server@0.3.0
+  - @renderyes/react@0.3.0
+  - @renderyes/site-sdk@0.3.0
+
 ## 0.2.0
 
 ### Patch Changes

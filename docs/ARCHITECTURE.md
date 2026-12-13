@@ -405,7 +405,7 @@ server also reads the one website address the prompt names, with deterministic
 code (`extractWebsiteAddress`, `@renderyes/core`), and returns it as `extracted`
 beside the view, never inside the `Plan`. The model never proposes the value and
 no model output is taken as it. See "Pasted text, prompt length, and values read
-from a prompt" in [`PRODUCT.md`](PRODUCT.md).
+from a prompt" in [`PRODUCT.md`](https://github.com/mozilor-technologies/RenderYes/blob/main/docs/PRODUCT.md#pasted-text-prompt-length-and-values-read-from-a-prompt-2026-11-09).
 
 ### 2. Plan (AI, constrained)
 

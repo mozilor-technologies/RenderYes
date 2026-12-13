@@ -6,8 +6,10 @@ import {
   type PlannerManifest,
 } from "./compile.js";
 import { canonicalize, hashContent } from "./hash.js";
-import { CapabilityPolicySchema } from "./schema.js";
+import { ActionPolicySchema, CapabilityPolicySchema } from "./schema.js";
 import type {
+  ActionDescriptor,
+  ActionPolicy,
   CapabilityCatalog,
   CapabilityPolicy,
   CapabilitySupport,
@@ -25,6 +27,7 @@ import {
 import type {
   OperationClassificationInput,
   OperationEffect,
+  ResolvedOperationClassification,
 } from "./operation-effect.js";
 
 type UnknownRecord = Record<string, unknown>;
@@ -107,6 +110,72 @@ export interface OpenApiCatalogImportOptions {
    */
   operations: readonly OpenApiOperationSelection[];
   relationships?: readonly RelationshipDescriptor[];
+  /**
+   * State-changing operations the host approved as actions. Same allow-list
+   * rule as `operations`: nothing in the document becomes an action because it
+   * is a POST. Absent or empty, the catalog declares no actions and its hash
+   * is unchanged from before actions existed.
+   */
+  actions?: readonly OpenApiActionSelection[];
+}
+
+/** The HTTP methods an action may be bound to. GET is never an action. */
+export type OpenApiActionMethod = "post" | "put" | "patch" | "delete";
+
+/**
+ * One state-changing OpenAPI operation approved as a catalog action.
+ *
+ * The mirror of `OpenApiOperationSelection` for writes. It compiles to an
+ * `ActionDescriptor` the catalog publishes and an `OpenApiActionBinding` the
+ * server keeps, so a host whose API is already described needs no
+ * `defineAction` in code: the review decides which fields a visitor may send,
+ * who may press it, and whether a confirmation comes first, and the binding
+ * becomes the runtime.
+ *
+ * `policy` is the action policy as published — `confirm` is required and has
+ * no default, for the same reason `authentication` has none on reads: a write
+ * nobody decided about must not behave like one somebody opened.
+ */
+export interface OpenApiActionSelection {
+  operationId?: string;
+  path?: string;
+  method?: OpenApiActionMethod;
+  actionId: string;
+  purpose?: string;
+  version?: string;
+  /** Query/path parameters a pressing component may send. */
+  contentParameters: readonly string[];
+  /** Top-level JSON request-body properties a pressing component may send. */
+  bodyParameters?: readonly string[];
+  /**
+   * Top-level fields of the success response returned to the browser. Empty
+   * when the operation answers with no body (204) or nothing should go back.
+   */
+  exposeFields: readonly string[];
+  requiredSessionKeys?: readonly string[];
+  policy: ActionPolicy;
+}
+
+/** What a host names before the review decides parameters, fields and policy. */
+export type OpenApiActionReviewSelection = Omit<
+  OpenApiActionSelection,
+  "contentParameters" | "bodyParameters" | "exposeFields" | "policy"
+>;
+
+/**
+ * Server-side binding for one approved action. Never reaches a browser or a
+ * model. Same drift rule as `OpenApiOperationBinding.documentHash`.
+ */
+export interface OpenApiActionBinding {
+  actionId: string;
+  operationId?: string;
+  method: "POST" | "PUT" | "PATCH" | "DELETE";
+  path: string;
+  serverUrl?: string;
+  contentParameters: readonly string[];
+  bodyParameters: readonly string[];
+  exposeFields: readonly string[];
+  documentHash: string;
 }
 
 export interface OpenApiInventoryIssue {
@@ -167,6 +236,8 @@ export interface CompiledOpenApiCatalog {
   catalog: CapabilityCatalog;
   plannerManifest: PlannerManifest;
   bindings: ReadonlyMap<string, OpenApiOperationBinding>;
+  /** One per approved action. Empty for a read-only catalog. */
+  actionBindings: ReadonlyMap<string, OpenApiActionBinding>;
   issues: OpenApiInventoryIssue[];
 }
 
@@ -192,6 +263,8 @@ export interface OpenApiCatalogReviewOptions {
   /** The host must name each candidate operation. There is no whole-document auto-exposure. */
   operations: readonly OpenApiOperationReviewSelection[];
   relationships?: readonly RelationshipDescriptor[];
+  /** State-changing operations named for review as actions. See `draftOpenApiActionSelections`. */
+  actions?: readonly OpenApiActionReviewSelection[];
 }
 
 /**
@@ -259,6 +332,18 @@ export interface OpenApiOperationInventory {
   availableOutputFields: OpenApiReviewField[];
 }
 
+export interface OpenApiActionInventory {
+  actionId: string;
+  purpose: string;
+  operationId?: string;
+  path: string;
+  method: OpenApiActionBinding["method"];
+  availableVisitorParameters: OpenApiReviewParameter[];
+  serverOnlyKeys: string[];
+  /** Empty when the success response carries no JSON object. */
+  availableOutputFields: OpenApiReviewField[];
+}
+
 /** Serializable local-review model. It contains source metadata, but no runtime binding or records. */
 export interface OpenApiCatalogInventory {
   schemaVersion: "1.0";
@@ -269,6 +354,9 @@ export interface OpenApiCatalogInventory {
   /** The host-selected operation metadata needed to compile an approved review. */
   operationSelections: readonly OpenApiOperationReviewSelection[];
   operations: OpenApiOperationInventory[];
+  /** Optional on inventories written before actions existed; read as empty. */
+  actionSelections?: readonly OpenApiActionReviewSelection[];
+  actions?: OpenApiActionInventory[];
   issues: OpenApiInventoryIssue[];
 }
 
@@ -299,6 +387,21 @@ export const OpenApiCatalogDecisionsSchema = z.strictObject({
       policy: CapabilityPolicySchema,
     }),
   ),
+  /**
+   * The reviewer's decisions on each named action: which parameters a visitor
+   * may send, which response fields come back, and the policy — including
+   * `confirm`, which has no default. Omitted for a read-only review.
+   */
+  actions: z
+    .array(
+      z.strictObject({
+        actionId: z.string().min(1),
+        approvedVisitorParameters: z.array(z.string().min(1)),
+        approvedOutputFields: z.array(z.string().min(1)),
+        policy: ActionPolicySchema,
+      }),
+    )
+    .optional(),
 });
 export type OpenApiCatalogDecisions = z.infer<typeof OpenApiCatalogDecisionsSchema>;
 
@@ -306,10 +409,12 @@ interface LocatedOperation {
   operation: UnknownRecord;
   pathItem: UnknownRecord;
   path: string;
-  method: DiscoverableMethod;
+  method: LocatableMethod;
 }
 
 type DiscoverableMethod = "get" | "post";
+type LocatableMethod = DiscoverableMethod | OpenApiActionMethod;
+const ACTION_METHODS: readonly OpenApiActionMethod[] = ["post", "put", "patch", "delete"];
 
 function isRecord(value: unknown): value is UnknownRecord {
   return Boolean(value) && typeof value === "object" && !Array.isArray(value);
@@ -632,12 +737,40 @@ function findOperation(
     "operationId" | "path" | "method" | "capabilityId"
   >,
 ): LocatedOperation {
+  return locateOperation(
+    document,
+    { ...selection, label: selection.capabilityId },
+    ["get", "post"],
+  );
+}
+
+function findActionOperation(
+  document: UnknownRecord,
+  selection: Pick<OpenApiActionSelection, "operationId" | "path" | "method" | "actionId">,
+): LocatedOperation {
+  return locateOperation(
+    document,
+    { ...selection, label: selection.actionId },
+    ACTION_METHODS,
+  );
+}
+
+function locateOperation(
+  document: UnknownRecord,
+  selection: {
+    operationId?: string | undefined;
+    path?: string | undefined;
+    method?: LocatableMethod | undefined;
+    label: string;
+  },
+  methods: readonly LocatableMethod[],
+): LocatedOperation {
   const paths = requiredRecord(document.paths, "paths");
 
   if (selection.operationId) {
     for (const [path, rawPathItem] of Object.entries(paths)) {
       if (!isRecord(rawPathItem)) continue;
-      for (const method of ["get", "post"] as const) {
+      for (const method of methods) {
         const operation = rawPathItem[method];
         if (
           isRecord(operation) &&
@@ -651,9 +784,9 @@ function findOperation(
     throw new Error(`OpenAPI operationId "${selection.operationId}" was not found`);
   }
 
-  if (!selection.path || (selection.method !== "get" && selection.method !== "post")) {
+  if (!selection.path || !selection.method || !methods.includes(selection.method)) {
     throw new Error(
-      `OpenAPI selection "${selection.capabilityId}" must provide operationId or path + method`,
+      `OpenAPI selection "${selection.label}" must provide operationId or path + method (${methods.join(", ")})`,
     );
   }
 
@@ -1100,7 +1233,120 @@ function reviewSourceHash(
   document: unknown,
   options: Omit<OpenApiCatalogReviewOptions, "document">,
 ): string {
-  return hashContent({ document, ...options });
+  // `actions` enters the hash only when named, so a review that has none keeps
+  // the hash it had before actions existed and its decisions file still binds.
+  const { actions, ...rest } = options;
+  return hashContent({
+    document,
+    ...rest,
+    ...(actions && actions.length > 0 ? { actions } : {}),
+  });
+}
+
+/**
+ * The success response of an action, or undefined when it has none to review
+ * — a 204, or a 2xx with no content. A read must answer with data; a write
+ * may legitimately answer with nothing.
+ */
+function actionResponseSchemaFor(
+  located: LocatedOperation,
+  document: UnknownRecord,
+): JsonSchema | undefined {
+  const responses = requiredRecord(
+    located.operation.responses,
+    `responses for ${located.path}`,
+  );
+  const successKey = Object.keys(responses)
+    .filter((key) => /^2\d\d$/.test(key))
+    .sort()[0];
+  const rawResponse = successKey ? responses[successKey] : responses.default;
+  if (rawResponse === undefined) return undefined;
+  const response = requiredRecord(
+    dereference(rawResponse, document),
+    `successful response for ${located.path}`,
+  );
+  if (!isRecord(response.content)) return undefined;
+  const mediaType =
+    response.content["application/json"] ??
+    Object.entries(response.content).find(([key]) => key.endsWith("+json"))?.[1];
+  if (!isRecord(mediaType)) return undefined;
+  const schema = dereference(mediaType.schema, document);
+  return isRecord(schema) ? schema : undefined;
+}
+
+const EMPTY_ACTION_OUTPUT: JsonSchema = {
+  type: "object",
+  properties: {},
+  additionalProperties: false,
+};
+
+function actionOutputSchema(
+  located: LocatedOperation,
+  document: UnknownRecord,
+  exposeFields: readonly string[],
+): JsonSchema {
+  const schema = actionResponseSchemaFor(located, document);
+  if (!schema) {
+    if (exposeFields.length > 0) {
+      throw new Error(
+        `Action on ${located.path} declares no JSON success response, so no output fields can be exposed`,
+      );
+    }
+    return EMPTY_ACTION_OUTPUT;
+  }
+  if (exposeFields.length === 0) return EMPTY_ACTION_OUTPUT;
+  return projectObjectSchema(schema, exposeFields);
+}
+
+function actionPurpose(
+  located: LocatedOperation,
+  selection: Pick<OpenApiActionSelection, "actionId" | "purpose">,
+  issues: OpenApiInventoryIssue[],
+): string {
+  const purpose =
+    selection.purpose ??
+    (typeof located.operation.summary === "string" ? located.operation.summary : undefined) ??
+    (typeof located.operation.description === "string"
+      ? located.operation.description
+      : undefined);
+  if (purpose) return purpose;
+  issues.push({
+    severity: "warning",
+    path: `actions.${selection.actionId}.purpose`,
+    message:
+      "Add a purpose: it is shown to the visitor when this action asks for confirmation",
+  });
+  return `Review the purpose of ${selection.actionId}`;
+}
+
+function actionInventoryFor(
+  document: UnknownRecord,
+  selection: OpenApiActionReviewSelection,
+  issues: OpenApiInventoryIssue[],
+): OpenApiActionInventory {
+  const located = findActionOperation(document, selection);
+  const responseSchema = actionResponseSchemaFor(located, document);
+  const fields = responseSchema ? fieldsFromSchema(responseSchema) : {};
+  return {
+    actionId: selection.actionId,
+    purpose: actionPurpose(located, selection, issues),
+    ...(typeof located.operation.operationId === "string"
+      ? { operationId: located.operation.operationId }
+      : {}),
+    path: located.path,
+    method: located.method.toUpperCase() as OpenApiActionBinding["method"],
+    availableVisitorParameters: [
+      ...reviewParametersFor(located, document),
+      ...reviewBodyParametersFor(located, document),
+    ],
+    serverOnlyKeys: [...(selection.requiredSessionKeys ?? [])],
+    availableOutputFields: Object.entries(fields).map(([id, field]) => ({
+      id,
+      label: field.label,
+      semanticType: field.semanticType,
+      ...(field.description ? { description: field.description } : {}),
+    })),
+  };
 }
 
 /**
@@ -1257,11 +1503,22 @@ export function createOpenApiCatalogInventory(
     };
   });
 
+  const actionSelections = options.actions ?? [];
+  const seenActionIds = new Set<string>();
+  const actions = actionSelections.map((selection) => {
+    if (seenActionIds.has(selection.actionId)) {
+      throw new Error(`Action "${selection.actionId}" is named twice for review`);
+    }
+    seenActionIds.add(selection.actionId);
+    return actionInventoryFor(document, selection, issues);
+  });
+
   const optionsWithoutDocument = {
     catalog: options.catalog,
     source: options.source,
     operations: options.operations,
     relationships: options.relationships ?? [],
+    actions: actionSelections,
   };
   return {
     schemaVersion: "1.0",
@@ -1271,6 +1528,7 @@ export function createOpenApiCatalogInventory(
     relationships: options.relationships ?? [],
     operationSelections: options.operations,
     operations,
+    ...(actionSelections.length > 0 ? { actionSelections, actions } : {}),
     issues,
   };
 }
@@ -1290,6 +1548,7 @@ export function compileApprovedOpenApiCatalog(
     source: inventory.source,
     operations: inventory.operationSelections,
     relationships: inventory.relationships,
+    actions: inventory.actionSelections ?? [],
   });
   if (
     decisions.reviewSourceHash !== inventory.reviewSourceHash ||
@@ -1375,12 +1634,85 @@ export function compileApprovedOpenApiCatalog(
     };
   });
 
+  const actions = compileApprovedActions(inventory, decisions);
+
   return importOpenApiCatalogInventory({
     document,
     catalog: inventory.catalog,
     source: inventory.source,
     operations,
     relationships: inventory.relationships,
+    ...(actions.length > 0 ? { actions } : {}),
+  });
+}
+
+/**
+ * Carries the reviewer's action decisions into selections. Every named action
+ * needs exactly one decision: an action is dropped by not naming it for
+ * review, never by leaving it undecided, so a review that names a write and
+ * then says nothing about it fails to compile instead of compiling it open.
+ */
+function compileApprovedActions(
+  inventory: OpenApiCatalogInventory,
+  decisions: OpenApiCatalogDecisions,
+): OpenApiActionSelection[] {
+  const decided = decisions.actions ?? [];
+  const reviewed = inventory.actionSelections ?? [];
+  const reviewedIds = reviewed.map((selection) => selection.actionId);
+  if (new Set(decided.map((entry) => entry.actionId)).size !== decided.length) {
+    throw new Error("Decisions contains duplicate action selections");
+  }
+  for (const entry of decided) {
+    if (!reviewedIds.includes(entry.actionId)) {
+      throw new Error(`Decisions selects unknown action "${entry.actionId}"`);
+    }
+  }
+
+  return reviewed.map((selection) => {
+    const review = (inventory.actions ?? []).find(
+      (action) => action.actionId === selection.actionId,
+    );
+    if (!review) {
+      throw new Error(`Review inventory is missing action "${selection.actionId}"`);
+    }
+    const approved = decided.find((entry) => entry.actionId === selection.actionId);
+    if (!approved) {
+      throw new Error(
+        `Decisions must contain exactly one selection for action "${selection.actionId}". ` +
+          "An action is dropped where the inventory is produced, not here: leave it out " +
+          "of the review so it never enters the inventory.",
+      );
+    }
+    assertUniqueSubset(
+      approved.approvedVisitorParameters,
+      review.availableVisitorParameters.map((parameter) => parameter.id),
+      "visitor parameter",
+      selection.actionId,
+    );
+    assertUniqueSubset(
+      approved.approvedOutputFields,
+      review.availableOutputFields.map((field) => field.id),
+      "output field",
+      selection.actionId,
+    );
+    const parameterById = new Map(
+      review.availableVisitorParameters.map((parameter) => [parameter.id, parameter]),
+    );
+    const approvedParameters = approved.approvedVisitorParameters.map(
+      (id) => parameterById.get(id)!,
+    );
+    const bodyParameters = approvedParameters
+      .filter((parameter) => parameter.location === "body")
+      .map((parameter) => parameter.transportName);
+    return {
+      ...selection,
+      contentParameters: approvedParameters
+        .filter((parameter) => parameter.location !== "body")
+        .map((parameter) => parameter.transportName),
+      ...(bodyParameters.length > 0 ? { bodyParameters } : {}),
+      exposeFields: approved.approvedOutputFields,
+      policy: approved.policy,
+    };
   });
 }
 
@@ -1550,6 +1882,51 @@ export function importOpenApiCatalogInventory(
     });
   }
 
+  const actions: ActionDescriptor[] = [];
+  const actionBindings = new Map<string, OpenApiActionBinding>();
+  for (const selection of options.actions ?? []) {
+    const located = findActionOperation(document, selection);
+    const inputSchema = inputSchemaFor(
+      located,
+      document,
+      selection.contentParameters,
+      selection.bodyParameters,
+    );
+    actions.push({
+      id: selection.actionId,
+      version: selection.version ?? "1.0",
+      purpose: actionPurpose(located, selection, issues),
+      kind: "action",
+      inputSchema,
+      outputSchema: actionOutputSchema(located, document, selection.exposeFields),
+      requiredSessionKeys: [...(selection.requiredSessionKeys ?? [])],
+      sourceIds: [options.source.id],
+      policy: {
+        authentication: selection.policy.authentication,
+        confirm: selection.policy.confirm,
+        ...(selection.policy.requiredPermissions !== undefined
+          ? { requiredPermissions: [...selection.policy.requiredPermissions] }
+          : {}),
+        ...(selection.policy.timeoutMs !== undefined
+          ? { timeoutMs: selection.policy.timeoutMs }
+          : {}),
+      },
+    });
+    actionBindings.set(selection.actionId, {
+      actionId: selection.actionId,
+      ...(typeof located.operation.operationId === "string"
+        ? { operationId: located.operation.operationId }
+        : {}),
+      method: located.method.toUpperCase() as OpenApiActionBinding["method"],
+      path: located.path,
+      ...(serverUrl ? { serverUrl } : {}),
+      contentParameters: [...selection.contentParameters],
+      bodyParameters: [...(selection.bodyParameters ?? [])],
+      exposeFields: [...selection.exposeFields],
+      documentHash,
+    });
+  }
+
   const catalog = assertCapabilityCatalog({
     schemaVersion: "1.0",
     id: options.catalog.id,
@@ -1559,12 +1936,163 @@ export function importOpenApiCatalogInventory(
     sources: [options.source],
     capabilities,
     relationships: options.relationships ?? [],
+    // Only when present: a read-only catalog keeps the hash it always had.
+    ...(actions.length > 0 ? { actions } : {}),
   });
 
   return {
     catalog,
     plannerManifest: createPlannerManifest(catalog),
     bindings,
+    actionBindings,
     issues,
   };
+}
+
+/**
+ * A state-changing operation found in an OpenAPI document, ready for the
+ * effect classifier. Discovery grants nothing: a candidate becomes an action
+ * only through `OpenApiCatalogReviewOptions.actions` and a decisions file.
+ *
+ * Listed apart from `listOpenApiOperations`, which exists to find reads and
+ * refuses a POST with no JSON body or no object response. A write may have
+ * either — a DELETE with a path parameter and a 204 is the common case.
+ */
+export interface OpenApiActionCandidate {
+  path: string;
+  method: OpenApiActionMethod;
+  operationId?: string;
+  summary?: string;
+  description?: string;
+  tags: string[];
+  explicitEffect?: OperationEffect;
+  classificationInput: OperationClassificationInput;
+  classificationIssues: OpenApiInventoryIssue[];
+}
+
+export function listOpenApiActionCandidates(
+  documentInput: unknown,
+): OpenApiActionCandidate[] {
+  const document = assertOpenApi3Document(documentInput);
+  const paths = requiredRecord(document.paths, "paths");
+
+  return Object.entries(paths).flatMap(([path, rawPathItem]) => {
+    if (!isRecord(rawPathItem)) return [];
+    return ACTION_METHODS.flatMap((method) => {
+      const operation = rawPathItem[method];
+      if (!isRecord(operation)) return [];
+      const located: LocatedOperation = { operation, pathItem: rawPathItem, path, method };
+      const explicit = explicitEffectFor(operation);
+      const tags = Array.isArray(operation.tags)
+        ? operation.tags.filter((tag): tag is string => typeof tag === "string")
+        : [];
+      const base = {
+        operationKey: `${method}:${path}`,
+        protocol: "openapi" as const,
+        coordinate: `${method.toUpperCase()} ${path}`,
+        ...(typeof operation.operationId === "string"
+          ? { operationName: operation.operationId }
+          : {}),
+        ...(typeof operation.summary === "string" ? { summary: operation.summary } : {}),
+        ...(typeof operation.description === "string"
+          ? { description: operation.description }
+          : {}),
+        tags,
+        ...(explicit.effect ? { explicitEffect: explicit.effect } : {}),
+      };
+      let classificationInput: OperationClassificationInput = base;
+      try {
+        const parameters = mergedParameters(located, document).map((parameter) => ({
+          ...(typeof parameter.name === "string" ? { name: parameter.name } : {}),
+          ...(typeof parameter.in === "string" ? { location: parameter.in } : {}),
+          required: parameter.required === true,
+          ...(typeof parameter.description === "string"
+            ? { description: parameter.description }
+            : {}),
+          schema: compactSchemaShape(dereference(parameter.schema, document)),
+        }));
+        const requestBody = requestBodyShapeFor(located, document).shape;
+        const response = actionResponseSchemaFor(located, document);
+        const security = located.operation.security ?? document.security;
+        classificationInput = {
+          ...base,
+          inputShape: { parameters, ...(requestBody ? { requestBody } : {}) },
+          ...(response ? { outputShape: compactSchemaShape(response) } : {}),
+          ...(security !== undefined ? { security: canonicalize(security) } : {}),
+        };
+      } catch {
+        // Malformed references or bodies: the classifier still gets the
+        // operation's words, and the host sees the failure when they name it.
+      }
+      return [
+        {
+          path,
+          method,
+          ...(typeof operation.operationId === "string"
+            ? { operationId: operation.operationId }
+            : {}),
+          ...(typeof operation.summary === "string" ? { summary: operation.summary } : {}),
+          ...(typeof operation.description === "string"
+            ? { description: operation.description }
+            : {}),
+          tags,
+          ...(explicit.effect ? { explicitEffect: explicit.effect } : {}),
+          classificationInput,
+          classificationIssues: explicit.issues.map((issue) => ({
+            ...issue,
+            path: `paths.${path}.${method}.${issue.path}`,
+          })),
+        },
+      ];
+    });
+  });
+}
+
+/**
+ * Drafts review selections for the candidates the classifier called
+ * state-changing. A draft, not an approval: each still needs a decision —
+ * which parameters, which fields, who may press it, whether it confirms —
+ * before `compileApprovedOpenApiCatalog` turns it into an action.
+ *
+ * Only `state-changing-action` qualifies. An `ambiguous` operation is left for
+ * the host to name by hand, and a `read-only-query` is never an action however
+ * it is spelled.
+ */
+export function draftOpenApiActionSelections(options: {
+  candidates: readonly OpenApiActionCandidate[];
+  classifications: readonly Pick<ResolvedOperationClassification, "operationKey" | "effect">[];
+}): OpenApiActionReviewSelection[] {
+  const effectByKey = new Map(
+    options.classifications.map((entry) => [entry.operationKey, entry.effect]),
+  );
+  const used = new Set<string>();
+  return options.candidates.flatMap((candidate) => {
+    if (effectByKey.get(`${candidate.method}:${candidate.path}`) !== "state-changing-action") {
+      return [];
+    }
+    let actionId =
+      candidate.operationId ?? actionIdFromCoordinate(candidate.method, candidate.path);
+    if (used.has(actionId)) actionId = `${actionId}.${candidate.method}`;
+    used.add(actionId);
+    const purpose = candidate.summary ?? candidate.description;
+    return [
+      {
+        actionId,
+        ...(candidate.operationId
+          ? { operationId: candidate.operationId }
+          : { path: candidate.path }),
+        method: candidate.method,
+        ...(purpose ? { purpose } : {}),
+      },
+    ];
+  });
+}
+
+function actionIdFromCoordinate(method: OpenApiActionMethod, path: string): string {
+  const segments = path
+    .split("/")
+    .filter(Boolean)
+    .map((segment) => segment.replace(/[{}]/g, "").replace(/[^A-Za-z0-9]+/g, "-"))
+    .filter(Boolean);
+  return [...segments, method].join(".");
 }

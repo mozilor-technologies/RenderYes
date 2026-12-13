@@ -7,6 +7,8 @@ import {
 import type { FilterGroup, FilterPushdown } from "./filter-pushdown.js";
 import type { OrderingPushdown, OrderingRequest } from "./ordering.js";
 import type {
+  ActionDescriptor,
+  ActionExecutionResult,
   CapabilityCatalog,
   CapabilityDescriptor,
   CapabilityExecutionResult,
@@ -139,10 +141,53 @@ export interface CapabilityRuntime<Input = unknown, Output = unknown> {
   filter?: FilterPushdown;
 }
 
+/**
+ * What an action's code receives besides its validated input. Smaller than a
+ * read's context on purpose: there is no limit, sort or filter to push, and
+ * nothing here says who confirmed — the executor already refused to call this
+ * unless the policy's confirmation was given.
+ */
+export interface ActionExecutionContext {
+  /** The declared session keys, resolved from the session by the executor. Never from the request. */
+  identity: Readonly<Record<string, unknown>>;
+  signal?: AbortSignal;
+}
+
+export type ManualActionRegistration<
+  InputSchema extends z.ZodType = z.ZodTypeAny,
+  OutputSchema extends z.ZodType = z.ZodTypeAny,
+> = Omit<ActionDescriptor, "inputSchema" | "outputSchema" | "kind"> & {
+  kind?: "action";
+  inputSchema: InputSchema;
+  outputSchema: OutputSchema;
+  execute: (
+    input: z.output<InputSchema>,
+    context: ActionExecutionContext,
+  ) => Promise<ActionExecutionResult<z.output<OutputSchema>>>;
+};
+
+/**
+ * The executable half of an action: what the server runs once every check
+ * has passed. Kept apart from the descriptor for the same reason a read's
+ * runtime is — a function cannot be published, hashed, or replayed, and the
+ * descriptor must be all three.
+ */
+export interface ActionRuntime<Input = unknown, Output = unknown> {
+  actionId: string;
+  inputSchema: z.ZodType;
+  outputSchema: z.ZodType;
+  execute: (
+    input: Input,
+    context: ActionExecutionContext,
+  ) => Promise<ActionExecutionResult<Output>>;
+}
+
 export interface ManualCatalogBundle {
   catalog: CapabilityCatalog;
   plannerManifest: PlannerManifest;
   runtimes: ReadonlyMap<string, CapabilityRuntime>;
+  /** Empty for a read-only catalog. */
+  actionRuntimes: ReadonlyMap<string, ActionRuntime>;
 }
 
 export interface ManualCatalogRegistration {
@@ -157,6 +202,8 @@ export interface ManualCatalogRegistration {
    */
   capabilities: readonly ManualCapabilityRegistration<any, any>[];
   relationships?: readonly RelationshipDescriptor[];
+  /** State-changing operations, registered with `defineAction`. Optional: most catalogs have none. */
+  actions?: readonly ManualActionRegistration<any, any>[];
 }
 
 export function defineDataType<Schema extends z.ZodType>(
@@ -172,6 +219,56 @@ export function defineCapability<
   registration: ManualCapabilityRegistration<InputSchema, OutputSchema>,
 ): ManualCapabilityRegistration<InputSchema, OutputSchema> {
   return registration;
+}
+
+export function defineAction<
+  InputSchema extends z.ZodType,
+  OutputSchema extends z.ZodType,
+>(
+  registration: ManualActionRegistration<InputSchema, OutputSchema>,
+): ManualActionRegistration<InputSchema, OutputSchema> {
+  return registration;
+}
+
+/**
+ * Splits action registrations into what can be published and what can be run.
+ *
+ * Exported on its own, not only through `createManualCatalog`, because a host
+ * whose reads were compiled from an OpenAPI or GraphQL review still writes its
+ * actions in code: it appends `descriptors` to the catalog it publishes and
+ * hands `runtimes` to its server. The input is parsed again inside the runtime
+ * with the host's own Zod schema, so `execute` receives exactly the typed value
+ * it was written against.
+ */
+export function compileActions(
+  registrations: readonly ManualActionRegistration<any, any>[],
+): { descriptors: ActionDescriptor[]; runtimes: Map<string, ActionRuntime> } {
+  const descriptors: ActionDescriptor[] = [];
+  const runtimes = new Map<string, ActionRuntime>();
+  for (const registration of registrations) {
+    const {
+      inputSchema,
+      outputSchema,
+      execute,
+      kind: _kind,
+      ...definition
+    } = registration;
+    descriptors.push({
+      ...definition,
+      kind: "action",
+      inputSchema: toJsonSchema(inputSchema),
+      outputSchema: toJsonSchema(outputSchema),
+    });
+    runtimes.set(registration.id, {
+      actionId: registration.id,
+      inputSchema,
+      outputSchema,
+      // Async so a schema rejection is a rejected promise like any other
+      // runtime failure, never a synchronous throw out of the executor's call.
+      execute: async (input, context) => execute(inputSchema.parse(input), context),
+    });
+  }
+  return { descriptors, runtimes };
 }
 
 function toJsonSchema(schema: z.ZodType): Record<string, unknown> {
@@ -207,6 +304,9 @@ export function createManualCatalog(
       }),
     ),
     relationships: registration.relationships ?? [],
+    ...(registration.actions && registration.actions.length > 0
+      ? { actions: compileActions(registration.actions).descriptors }
+      : {}),
   });
 
   const runtimes = new Map<string, CapabilityRuntime>(
@@ -225,7 +325,15 @@ export function createManualCatalog(
     catalog,
     plannerManifest: createPlannerManifest(catalog),
     runtimes,
+    actionRuntimes: compileActions(registration.actions ?? []).runtimes,
   };
+}
+
+export function findActionRuntime(
+  runtimes: ReadonlyMap<string, ActionRuntime>,
+  actionId: string,
+): ActionRuntime | undefined {
+  return runtimes.get(actionId);
 }
 
 export function findCapabilityRuntime(

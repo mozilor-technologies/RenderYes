@@ -1,13 +1,19 @@
 export {
+  compileActions,
   createManualCatalog,
+  defineAction,
   defineCapability,
   defineDataType,
+  findActionRuntime,
   findCapabilityRuntime,
 } from "./manual.js";
 export type {
+  ActionExecutionContext,
+  ActionRuntime,
   CapabilityExecutionContext,
   CapabilityLoadContext,
   CapabilityRuntime,
+  ManualActionRegistration,
   ManualCapabilityRegistration,
   ManualCatalogBundle,
   ManualCatalogRegistration,
@@ -35,6 +41,8 @@ export type {
   FilterPushdownResult,
 } from "./filter-pushdown.js";
 export {
+  validateActionInput,
+  validateActionOutput,
   validateCapabilityOutput,
   validateCapabilityParams,
   validateCapabilityPreflight,

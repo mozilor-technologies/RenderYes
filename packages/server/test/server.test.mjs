@@ -4713,3 +4713,62 @@ test("a contract past the declared ceiling is refused before anything is publish
   assert.equal(warned.contractBudget.overBudget, true);
   assert.match(warned.contractBudget.advice, /Fewer capabilities is the linear lever/);
 });
+
+test("an OpenAPI header hook carries the visitor's session to the upstream, over the published credential", async () => {
+  const seenAuth = [];
+  const seenContexts = [];
+  const upstream = await startUpstream((req, res) => {
+    seenAuth.push(req.headers.authorization);
+    res.writeHead(200, { "content-type": "application/json" });
+    res.end(JSON.stringify({ status: "ready", total_reports: 3 }));
+  });
+  process.env.RENDERYES_SHARED_TOKEN = "shared-service-key";
+  try {
+    const renderYesServer = createViewServer({
+      host: {
+        isAuthenticated: (s) => Boolean(s.agentId),
+        hasPermission: () => true,
+        getSessionValue: (s, key) => s[key],
+      },
+      resolveSession: (request) => ({ agentId: request.agentId, token: `visitor-${request.agentId}` }),
+      allowedUpstreamOrigins: [new URL(upstream.baseUrl).origin],
+      upstreamCredentials: { "support-api": "RENDERYES_SHARED_TOKEN" },
+      openapi: {
+        resolveHeaders: (context) => {
+          seenContexts.push(context);
+          return { authorization: `Bearer ${context.session.token}` };
+        },
+      },
+    });
+    await renderYesServer.publishReviewedCatalog({
+      catalog: approvedCatalog,
+      bindings: approvedBindings,
+      baseUrl: upstream.baseUrl,
+      credentialId: "support-api",
+    });
+
+    const probe = await renderYesServer.probePublishedCatalog({
+      catalogId: "support-assist",
+      request: { agentId: "AG-1" },
+    });
+    assert.equal(probe.ok, true);
+    assert.equal(probe.results[0].status, "ok");
+    // The credentialed pass carries the host's answer, not the shared key; the
+    // probe's second pass withholds both.
+    assert.deepEqual(seenAuth, ["Bearer visitor-AG-1", undefined]);
+    assert.equal(seenContexts.length, 1);
+    const [context] = seenContexts;
+    assert.deepEqual(context.session, { agentId: "AG-1", token: "visitor-AG-1" });
+    assert.deepEqual(context.request, { agentId: "AG-1" });
+    assert.equal(context.catalogId, "support-assist");
+    assert.equal(context.capabilityId, "agentReport.list");
+    assert.equal(context.actionId, undefined);
+    assert.equal(context.sourceId, "support-api");
+    assert.equal(context.method, "GET");
+    assert.equal(context.destinationOrigin, new URL(upstream.baseUrl).origin);
+    assert.ok(context.endpoint.startsWith(upstream.baseUrl));
+  } finally {
+    delete process.env.RENDERYES_SHARED_TOKEN;
+    await upstream.close();
+  }
+});

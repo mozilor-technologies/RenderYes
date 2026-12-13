@@ -445,3 +445,76 @@ test("a declared ordering reaches the upstream through the published registry", 
   // was narrowed here after the fetch.
   assert.equal(result.provenance.narrowedAfterFetch, undefined);
 });
+
+test("publishing an OpenAPI catalog with action bindings yields action runtimes, code outranking a binding", async () => {
+  const calls = [];
+  const server = await startServer((req, res) => {
+    calls.push(`${req.method} ${req.url}`);
+    res.writeHead(204);
+    res.end();
+  });
+  try {
+    const store = createCapabilityCatalogStore();
+    const emptyOutput = { type: "object", properties: {}, additionalProperties: false };
+    const action = (id) => ({
+      id,
+      version: "1.0",
+      purpose: `Run ${id}.`,
+      kind: "action",
+      inputSchema: {
+        type: "object",
+        properties: { bookingId: { type: "string" } },
+        required: ["bookingId"],
+        additionalProperties: false,
+      },
+      outputSchema: emptyOutput,
+      requiredSessionKeys: [],
+      sourceIds: ["support-api"],
+      policy: { authentication: "session", confirm: true },
+    });
+    const binding = (actionId) => ({
+      actionId,
+      method: "DELETE",
+      path: "/bookings/{bookingId}",
+      contentParameters: ["bookingId"],
+      bodyParameters: [],
+      exposeFields: [],
+      documentHash: "x",
+    });
+    const registered = store.publish({
+      catalog: {
+        ...approvedCatalog,
+        actions: [action("bookings.cancel"), action("bookings.override")],
+      },
+      bindings: {},
+      actionBindings: {
+        "bookings.cancel": binding("bookings.cancel"),
+        "bookings.override": binding("bookings.override"),
+      },
+      actionRuntimes: [
+        {
+          actionId: "bookings.override",
+          inputSchema: { parse: (v) => v },
+          outputSchema: { parse: (v) => v },
+          execute: async () => ({ ok: true, data: { fromCode: true } }),
+        },
+      ],
+      runtime: { baseUrl: server.baseUrl },
+    });
+    assert.deepEqual([...registered.actionRuntimes.keys()].sort(), [
+      "bookings.cancel",
+      "bookings.override",
+    ]);
+    const bound = await registered.actionRuntimes
+      .get("bookings.cancel")
+      .execute({ bookingId: "b7" }, { identity: {} });
+    assert.deepEqual(bound, { ok: true, data: {} });
+    const code = await registered.actionRuntimes
+      .get("bookings.override")
+      .execute({ bookingId: "b7" }, { identity: {} });
+    assert.deepEqual(code, { ok: true, data: { fromCode: true } });
+    assert.deepEqual(calls, ["DELETE /bookings/b7"]);
+  } finally {
+    await server.close();
+  }
+});

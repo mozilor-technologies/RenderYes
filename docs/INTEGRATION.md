@@ -689,6 +689,162 @@ lower-level call it's built on, for a component that can't be one file with one
 default export — a component built by a factory, or one whose contract is
 computed at startup.
 
+**Actions.** A view can carry what a visitor does from it — a confirm, an
+approval, a "check again" — back to the host. Declare the names on the spec,
+raise one from inside the component with `useViewAction`, and receive it on
+the provider (or on a `ViewSurface`, when a host keeps several on screen):
+
+```tsx
+export const spec = defineView({
+  id: "SetupPreview",
+  description: "The setup as understood, with a confirm button.",
+  dataSlots: { draft: { accepts: [{ shape: "record" }] } },
+  actions: { confirm: { description: "The visitor confirms this exact draft." } },
+});
+
+export default function SetupPreview({ draft }: ViewProps<typeof spec, { draft: Draft }>) {
+  const act = useViewAction();
+  return <button onClick={() => act("confirm", { draftId: draft.id })}>Confirm</button>;
+}
+
+<ViewProvider config={{ ..., onAction: (action) => host.press(action) }}>
+```
+
+The host receives `{ name, surfaceId, sourceComponentId, timestamp, context }`:
+which surface, which plan node, and whatever the component attached. Declared
+this way, what the action does is the host page's to decide and to run. The
+planner never sets or calls an action, and a name the component raises without
+declaring is dropped with a console warning. The declared actions are published
+with the UI catalog, so the catalog says what each component can do and a
+change to them changes the registration fingerprint.
+
+**Actions the service runs.** A press can also run a write the host registered
+in the capability catalog, with the same gates a read has. Register the action
+beside the reads — in code, because the write is the host's own function:
+
+```ts
+import { compileActions, defineAction } from "@renderyes/capability-catalog/server";
+
+const actions = compileActions([
+  defineAction({
+    id: "setup.confirm",
+    version: "1.0.0",
+    purpose: "Confirm this setup, so the emailed link applies it.",
+    inputSchema: z.strictObject({ draftId: z.string() }),
+    outputSchema: z.strictObject({ status: z.literal("confirmed") }),
+    requiredSessionKeys: ["visitorId"],
+    sourceIds: ["drafts"],
+    policy: { authentication: "session", confirm: true },
+    execute: async ({ draftId }, { identity }) => {
+      await drafts.confirm(draftId, identity.visitorId as string);
+      return { ok: true, data: { status: "confirmed" } };
+    },
+  }),
+]);
+
+// The descriptors travel in the published catalog, hashed like a read's;
+// the runtimes stay in the server's config.
+await renderYesServer.publishReviewedCatalog({
+  catalog: { ...compiled.catalog, actions: actions.descriptors },
+  bindings,
+});
+const renderYesServer = createViewServer({
+  ...,
+  actionRuntimes: actions.runtimes,
+  host: { ..., auditAction: (event) => auditLog.write(event) },
+});
+```
+
+Then say which press runs it, on the component:
+
+```ts
+actions: { confirm: { description: "The visitor confirms this exact draft.", runs: "setup.confirm" } },
+```
+
+**Or bind it from the API description, with no code.** A host whose API is
+described in OpenAPI names the state-changing operation in the same review
+that imports the reads, decides which fields a visitor may send, who may press
+it and whether it confirms, and the binding becomes the runtime:
+
+```ts
+import {
+  createOpenApiCatalogInventory,
+  compileApprovedOpenApiCatalog,
+  listOpenApiActionCandidates,
+  draftOpenApiActionSelections,
+} from "@renderyes/capability-catalog/openapi";
+
+// Optional: let the effect classifier draft the list of writes to review.
+const drafts = draftOpenApiActionSelections({
+  candidates: listOpenApiActionCandidates(document),
+  classifications, // from classifyOperationEffects, or POST /api/classify-operations
+});
+
+const inventory = createOpenApiCatalogInventory({
+  document, catalog, source, operations,
+  actions: [{ operationId: "bookRoom", actionId: "rooms.book", requiredSessionKeys: ["guestId"] }],
+});
+const compiled = compileApprovedOpenApiCatalog(document, inventory, {
+  ...decisions,
+  actions: [{
+    actionId: "rooms.book",
+    approvedVisitorParameters: ["roomId", "body.nights"],
+    approvedOutputFields: ["bookingId"],
+    policy: { authentication: "session", confirm: true },
+  }],
+});
+await renderYesServer.publishReviewedCatalog({
+  catalog: compiled.catalog,
+  bindings: Object.fromEntries(compiled.bindings),
+  actionBindings: Object.fromEntries(compiled.actionBindings),
+  baseUrl,
+  credentialId,
+});
+```
+
+A bound action calls the operation once, never retried, with the reads'
+base URL, credential and origin allowlist; only the approved parameters go
+up, and the response is validated against the approved fields on the way
+back. A runtime in `actionRuntimes` for the same id outranks the binding.
+`POST`, `PUT`, `PATCH` and `DELETE` can be bound; a `204` answers with the
+empty object. Naming an action changes the review hash, so an old decisions
+file does not bind to a review that gained a write.
+
+The press now goes to `POST /api/actions` before the host's `onAction` sees
+it, and `act()` resolves to what the service answered:
+
+```tsx
+const outcome = await act("confirm", { draftId: draft.id });
+if (outcome.status === "confirm") {
+  // Show outcome.confirmation.purpose and a yes button, then:
+  await act(
+    "confirm",
+    { draftId: draft.id },
+    { confirmation: outcome.confirmation.token },
+  );
+}
+```
+
+What the service checks, in order, before the host's `execute` runs: the
+published UI catalog wires this component and name to this action
+(`ACTION_NOT_DECLARED` otherwise); the session resolves and, for
+`authentication: "session"`, is signed in; every `requiredPermissions` entry
+holds; every `requiredSessionKeys` value resolves from the session — the input
+can never name one; the input matches the declared schema; the host's
+`allowExecution` does not veto. A `confirm: true` policy answers the first
+press with `status: "confirmation-required"` and a single-use token bound to
+this visitor (`resolveViewOwner` is required) and this exact input, valid for
+ten minutes; only the second press, carrying it, runs. Every run, refusal and
+failure is reported to `host.auditAction` with the validated input and the
+resolved identity, and awaited — a host with no `auditAction` gets
+`CONFIGURATION_ERROR` instead of an unaudited write. The browser receives one
+visitor-safe sentence per failure code; the host's own error text goes only to
+the audit line.
+
+The planner is not involved at any point. The manifest a model reads carries
+no actions and a plan cannot name one, so no prompt — typed or injected — can
+trigger a write.
+
 That's the entire frontend integration. `ViewLauncher` renders a
 floating button inside a Shadow DOM boundary (`IsolatedView`) so host CSS
 can't break it and its styles can't leak onto the host page; clicking it
@@ -1210,10 +1366,15 @@ Six limits, all overridable:
 
 ## Current scope
 
-- **Actions / mutations.** Everything above is read-only composition. Anything
-  that changes state is a separate, later integration, and the bar it will have
-  to meet is explicit registration, server-side authorization, validation,
-  confirmation and auditing — not a capability that happens to write.
+- **Actions / mutations.** Composition is read-only. A write runs only as a
+  registered action from a visitor's press on a component wired to it — §4
+  "Actions the service runs" — with server-side authorization, validation,
+  confirmation where the policy asks, and an audit line for every outcome.
+  An action is the host's own code, or a binding to an OpenAPI operation
+  decided in the same review as the reads. On both paths the host's
+  `openapi.resolveHeaders` can scope each upstream call to the visitor's
+  session. GraphQL mutations and a review-app
+  step for approving actions are not built.
 - **Multi-tenant catalog namespaces.** `createCapabilityCatalogStore` and
   `createSiteCatalogStore` are in-memory because a published capability holds a
   live executor closure. Durability is

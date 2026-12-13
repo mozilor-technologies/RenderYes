@@ -6,7 +6,11 @@ import {
   compileApprovedOpenApiCatalog,
 } from "@renderyes/capability-catalog/openapi";
 import { hashCapabilityCatalog } from "@renderyes/capability-catalog";
-import { executeDataRequest, createOpenApiRuntime } from "../dist/index.js";
+import {
+  executeDataRequest,
+  createOpenApiActionRuntime,
+  createOpenApiRuntime,
+} from "../dist/index.js";
 
 async function startServer(handler) {
   const server = http.createServer(handler);
@@ -701,6 +705,90 @@ test("an upstream that reports no age cannot be certified fresh", async () => {
     // difference between "current" and "unknown".
     assert.equal(result.ok, true);
     assert.equal(result.provenance.freshness.asOf, new Date(NOW).toISOString());
+  } finally {
+    await server.close();
+  }
+});
+
+const bookBinding = {
+  actionId: "rooms.book",
+  method: "POST",
+  path: "/rooms/{roomId}/book",
+  contentParameters: ["roomId"],
+  bodyParameters: ["nights"],
+  exposeFields: ["bookingId"],
+  documentHash: "abc",
+};
+
+test("an action runtime sends one request with only the approved parameters and body", async () => {
+  const seen = [];
+  const server = await startServer((req, res) => {
+    let raw = "";
+    req.on("data", (chunk) => (raw += chunk));
+    req.on("end", () => {
+      seen.push({ method: req.method, url: req.url, body: raw, auth: req.headers.authorization });
+      jsonResponse(res, 201, { bookingId: "b1", internalMargin: 0.3 });
+    });
+  });
+  try {
+    const runtime = createOpenApiActionRuntime({
+      binding: bookBinding,
+      sourceId: "hotel-api",
+      baseUrl: server.baseUrl,
+      headers: ({ identity }) => ({ authorization: `Bearer guest-${identity.guestId}` }),
+    });
+    const result = await runtime.execute(
+      { roomId: "r9", nights: 2, promoCode: "SNEAKY", guestId: "forged" },
+      { identity: { guestId: "g1" } },
+    );
+    assert.equal(result.ok, true);
+    // Raw: the executor's output validation rejects the unapproved field.
+    assert.deepEqual(result.data, { bookingId: "b1", internalMargin: 0.3 });
+    assert.deepEqual(seen, [
+      { method: "POST", url: "/rooms/r9/book", body: '{"nights":2}', auth: "Bearer guest-g1" },
+    ]);
+  } finally {
+    await server.close();
+  }
+});
+
+test("an action runtime never retries, and reads a 204 as the empty object", async () => {
+  let calls = 0;
+  const server = await startServer((req, res) => {
+    calls += 1;
+    if (req.method === "DELETE") {
+      res.writeHead(204);
+      res.end();
+      return;
+    }
+    jsonResponse(res, 503, { error: "down" });
+  });
+  try {
+    const failing = createOpenApiActionRuntime({
+      binding: bookBinding,
+      sourceId: "hotel-api",
+      baseUrl: server.baseUrl,
+    });
+    const failed = await failing.execute({ roomId: "r1", nights: 1 }, { identity: {} });
+    assert.equal(failed.ok, false);
+    assert.equal(failed.error.code, "UPSTREAM_UNAVAILABLE");
+    assert.equal(calls, 1);
+
+    const cancel = createOpenApiActionRuntime({
+      binding: {
+        actionId: "bookings.cancel",
+        method: "DELETE",
+        path: "/bookings/{bookingId}",
+        contentParameters: ["bookingId"],
+        bodyParameters: [],
+        exposeFields: [],
+        documentHash: "abc",
+      },
+      sourceId: "hotel-api",
+      baseUrl: server.baseUrl,
+    });
+    const cancelled = await cancel.execute({ bookingId: "b1" }, { identity: {} });
+    assert.deepEqual(cancelled, { ok: true, data: {} });
   } finally {
     await server.close();
   }

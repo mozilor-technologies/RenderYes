@@ -211,10 +211,40 @@ than stored, and the runtime never puts it in a URL. A host that carries it in a
 handover link carries it on its own, never in a query string beside anything
 personal.
 
+### Registered actions: a visitor's press may change state (2026-12-09)
+
+Until this decision the runtime was read-only: a press on a rendered
+component reached the host page and stopped there, and every host that wanted
+the press to do something built its own route, its own confirmation and its
+own audit trail. That is the integration this document always said would come
+later, and the bar it set for it.
+
+What changed: a host may now register a **write** in the capability catalog
+beside its reads — an `action` with a purpose, a closed input schema, declared
+session keys, a policy (`authentication`, `requiredPermissions`, `confirm`) and
+its own code behind it. A component declares which of its presses `runs`
+which action. The service runs it only from such a press, after checking the
+published UI catalog wired that component and name to it, resolving the
+visitor's session, validating the input, and — when the policy says so —
+answering first with a single-use confirmation the visitor must send back.
+Every run, refusal and failure is audited; a host with no audit sink gets no
+actions at all. Since 2026-12-10 the code behind an action may also be a
+binding to an operation in the host's OpenAPI description, decided in the
+same review as the reads — the gate chain is unchanged; only who wrote the
+last link differs.
+
+What did not change: the planner never sees an action. The manifest a model
+reads carries none, a plan cannot name one, and no prompt can trigger one.
+The non-goal below stands as written — nothing here is _automatic_. A write
+happens only because the visitor pressed, and confirmed where the owner asked
+them to.
+
 ## Explicit non-goals
 
 - Arbitrary generated JS/HTML/CSS/React at runtime.
 - Automatic form submission, purchase, application, or account modification.
+  A visitor's own press on a registered action, confirmed where the policy
+  asks, is not automatic — see the decision record above.
 - Private user-data ingestion; cross-site autonomous research.
 - Replacing the host's CMS, navigation, or search.
 - Mandatory visitor accounts (anonymous local save comes first).

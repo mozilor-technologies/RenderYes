@@ -215,3 +215,34 @@ describe("defineHostComponent", () => {
     expect(registered.definition.renderer.props.asOf).toBeUndefined();
   });
 });
+
+describe("defineHostComponent actions", () => {
+  it("carries declared actions onto the published contract", () => {
+    const registered = defineHostComponent({
+      ...validInput,
+      actions: { confirm: { description: "The visitor confirms this exact draft." } },
+    });
+    expect(registered.definition.actions).toEqual({
+      confirm: { description: "The visitor confirms this exact draft." },
+    });
+  });
+
+  it("publishes no actions field for a component that declares none", () => {
+    expect(defineHostComponent(validInput).definition.actions).toBeUndefined();
+  });
+
+  it("refuses an action name that is not an id, at registration", () => {
+    expect(() =>
+      defineHostComponent({
+        ...validInput,
+        actions: { "confirm draft": { description: "Spaces are not an id." } },
+      }),
+    ).toThrow(/action must match/);
+  });
+
+  it("refuses an action with no description", () => {
+    expect(() =>
+      defineHostComponent({ ...validInput, actions: { confirm: { description: " " } } }),
+    ).toThrow(/action confirm description is required/);
+  });
+});

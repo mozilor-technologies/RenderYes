@@ -57,6 +57,12 @@ const ExampleCard = defineComponent({
     component: "Text",
     props: { variant: "body" },
   },
+  // A press this component raises. Give it \`runs\` to send it to an action
+  // the capability catalog declares; the service checks that wiring on
+  // every press, so a component can only reach the actions named here.
+  // actions: {
+  //   confirm: { description: "The visitor confirms this.", runs: "example.confirm" },
+  // },
 });
 
 export default defineSite({

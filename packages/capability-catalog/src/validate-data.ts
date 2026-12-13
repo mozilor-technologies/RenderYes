@@ -5,7 +5,7 @@ import {
   type CapabilityCatalog,
   type JsonSchema,
 } from "./schema.js";
-import { findCapability } from "./compile.js";
+import { findAction, findCapability } from "./compile.js";
 
 export interface DataValidationIssue {
   path: string;
@@ -256,4 +256,61 @@ export function validateCapabilityResult(
   }
 
   return issues.length === 0 ? { ok: true } : { ok: false, issues };
+}
+
+/**
+ * Validates what a pressing component sent against the action's declared
+ * input. The depth bound applies as it does to params, and for a sharper
+ * reason: this value came from a browser, not from a validated plan.
+ */
+export function validateActionInput(
+  catalog: CapabilityCatalog,
+  actionId: string,
+  input: unknown,
+): DataValidationResult {
+  const action = findAction(catalog, actionId);
+  if (!action) {
+    return {
+      ok: false,
+      issues: [{ path: "/", message: `Unknown action "${actionId}"` }],
+    };
+  }
+  if (depthOf(input) > MAXIMUM_PARAMS_DEPTH) {
+    return {
+      ok: false,
+      issues: [
+        {
+          path: "/",
+          message: `Input nests deeper than ${MAXIMUM_PARAMS_DEPTH} levels.`,
+        },
+      ],
+    };
+  }
+  const validator = validatorFor(action.inputSchema);
+  return validator(input)
+    ? { ok: true }
+    : { ok: false, issues: issuesFromAjv(validator.errors) };
+}
+
+/**
+ * Validates what the host's action code returned before it reaches a browser.
+ * A write that succeeded and reported a shape the catalog did not declare is
+ * a host bug surfaced here, not data to render.
+ */
+export function validateActionOutput(
+  catalog: CapabilityCatalog,
+  actionId: string,
+  output: unknown,
+): DataValidationResult {
+  const action = findAction(catalog, actionId);
+  if (!action) {
+    return {
+      ok: false,
+      issues: [{ path: "/", message: `Unknown action "${actionId}"` }],
+    };
+  }
+  const validator = validatorFor(action.outputSchema);
+  return validator(output)
+    ? { ok: true }
+    : { ok: false, issues: issuesFromAjv(validator.errors) };
 }

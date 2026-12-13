@@ -1,6 +1,7 @@
 import { Catalog } from "@a2ui/web_core/v0_9";
 import { basicCatalog } from "@a2ui/react/v0_9";
 import { createContext, useContext, useMemo, type ReactNode } from "react";
+import type { ViewActionListener } from "./actions.js";
 import type { RegisteredHostComponent } from "./define-host-component.js";
 import { ComposeSessionProvider } from "./use-compose.js";
 import { ViewChromeProvider } from "./chrome-state.js";
@@ -124,6 +125,18 @@ export interface ViewConfig {
    * so a host relying on cookies loses nothing by leaving this unset.
    */
   getAuthHeaders?: () => Record<string, string> | Promise<Record<string, string>>;
+  /**
+   * Receives every action a rendered component raises — a visitor's confirm,
+   * approval, "check again" — with the surface and component instance it
+   * came from. Called after the surface's own `onAction`, when one is set.
+   *
+   * For a press the component declares with no `runs`, what it does is the
+   * host page's to decide and run here. For one that `runs` a catalog action,
+   * the service has already answered by the time this is called, and the
+   * answer is on `action.outcome`: done with the host's own result, a
+   * confirmation the component is now showing, or a refusal.
+   */
+  onAction?: ViewActionListener;
 }
 
 export interface ViewContextValue {

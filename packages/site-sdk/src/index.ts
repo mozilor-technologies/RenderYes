@@ -3,6 +3,7 @@ import {
   defineComponent as defineCoreComponent,
   isJsonValue,
   validatePlan,
+  type ActionDefinition,
   type ComponentDefinition,
   type ComponentPolicy,
   type JsonValue,
@@ -504,6 +505,31 @@ export function defineComponent(
         );
       }
       acceptanceKeys.add(acceptanceKey);
+    }
+  }
+
+  // An action is a name the host's own code raises and the host receives; it
+  // is published so the catalog says what a component can do, and checked
+  // here so a typo in a name is a registration error rather than a press that
+  // arrives under a name nothing listens for.
+  for (const [actionName, action] of Object.entries(definition.actions ?? {})) {
+    assertId(actionName, `Component ${definition.id} action`);
+    const unknown = Object.keys(action).filter((key) => key !== "description" && key !== "runs");
+    if (unknown.length > 0) {
+      throw new Error(
+        `Component ${definition.id} action ${actionName} may declare only description and runs, not ${unknown.join(", ")}`,
+      );
+    }
+    assertNonEmpty(action.description, `Component ${definition.id} action ${actionName} description`);
+    if (action.runs !== undefined) {
+      // The catalog action id this press runs. Its existence is checked where
+      // both halves are published — the server refuses a press whose pair is
+      // not declared — so here only the shape is.
+      if (typeof action.runs !== "string" || !/^[A-Za-z][A-Za-z0-9._-]*$/.test(action.runs)) {
+        throw new Error(
+          `Component ${definition.id} action ${actionName} runs must be a capability-catalog action id`,
+        );
+      }
     }
   }
 
@@ -2196,6 +2222,8 @@ export interface SiteManifest {
     /** Instance/weight limits. Omitted server-side enforcement would silently vanish. */
     policy?: ComponentPolicy;
     tags?: readonly string[];
+    /** Actions the host's component raises. Published so the catalog says what a component can do. */
+    actions?: Readonly<Record<string, ActionDefinition>>;
     propsSchema: Record<string, JsonValue>;
   }>;
   surfaces: readonly SurfaceDefinition[];
@@ -2223,6 +2251,7 @@ export function toSiteManifest(site: RegisteredSite): SiteManifest {
       ...(component.slots ? { slots: component.slots } : {}),
       ...(component.policy ? { policy: component.policy } : {}),
       ...(component.tags ? { tags: component.tags } : {}),
+      ...(component.actions ? { actions: component.actions } : {}),
       propsSchema: component.props.jsonSchema,
     })),
     surfaces: site.surfaces,
@@ -2256,6 +2285,7 @@ export function defineSiteFromManifest(manifest: SiteManifest): RegisteredSite {
       ...(component.slots ? { slots: component.slots } : {}),
       ...(component.policy ? { policy: component.policy } : {}),
       ...(component.tags ? { tags: [...component.tags] } : {}),
+      ...(component.actions ? { actions: { ...component.actions } } : {}),
     }),
   );
 

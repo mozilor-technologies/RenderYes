@@ -4,7 +4,7 @@ import {
   type DataSlotState,
   type FieldDefinition,
 } from "@renderyes/site-sdk";
-import type { JsonValue } from "@renderyes/core";
+import type { ActionDefinition, JsonValue } from "@renderyes/core";
 import type { FC } from "react";
 import { defineHostComponent, type RegisteredHostComponent } from "./define-host-component.js";
 
@@ -90,6 +90,12 @@ export interface DefineViewInput {
   paths?: Readonly<Record<string, string>>;
   /** Forwarded to the renderer. Worth writing: it is what a screen reader announces. */
   accessibility?: { label: string; description?: string };
+  /**
+   * What a visitor can do from this view, by name — `confirm`, `approve`,
+   * `checkAgain`. The component raises one with `useViewAction()`; the host
+   * receives it through `onAction`. The planner never sets or calls one.
+   */
+  actions?: Readonly<Record<string, ActionDefinition>>;
 }
 
 export type ViewSpec<Input extends DefineViewInput = DefineViewInput> = Input & {

@@ -1836,3 +1836,71 @@ test("the envelope carries what the plan was built from, as given, and an empty 
   });
   assert.deepEqual(without.__renderyes.understood, []);
 });
+
+test("a component's actions survive the manifest round trip and change the registration fingerprint", () => {
+  const withActions = defineComponent({
+    id: "SetupPreview",
+    version: "1.0.0",
+    description: "The setup as understood, with a confirm button.",
+    props: defineProps({}),
+    renderer: { component: "SetupPreview", props: { draft: { path: "/draft" } } },
+    dataSlots: { draft: { accepts: [{ shape: "entity" }] } },
+    actions: { confirm: { description: "The visitor confirms this exact draft." } },
+  });
+  const without = defineComponent({
+    id: "SetupPreview",
+    version: "1.0.0",
+    description: "The setup as understood, with a confirm button.",
+    props: defineProps({}),
+    renderer: { component: "SetupPreview", props: { draft: { path: "/draft" } } },
+    dataSlots: { draft: { accepts: [{ shape: "entity" }] } },
+  });
+  const siteOf = (component) =>
+    defineSite({
+      id: "setup",
+      name: "Setup",
+      version: "1.0.0",
+      catalogId: "setup",
+      components: [component],
+      surfaces: [defineSurface({ id: "main", description: "Main.", componentIds: ["SetupPreview"] })],
+    });
+
+  const manifest = toSiteManifest(siteOf(withActions));
+  assert.deepEqual(manifest.components[0].actions, {
+    confirm: { description: "The visitor confirms this exact draft." },
+  });
+  assert.equal("actions" in toSiteManifest(siteOf(without)).components[0], false);
+
+  const reconstructed = defineSiteFromManifest(manifest);
+  assert.deepEqual(reconstructed.getComponent("SetupPreview").actions, {
+    confirm: { description: "The visitor confirms this exact draft." },
+  });
+  // An action added or removed is a contract change: a plan composed against
+  // the old registration must be told, which is what the fingerprint is for.
+  assert.notEqual(
+    siteOf(withActions).registrationFingerprint,
+    siteOf(without).registrationFingerprint,
+  );
+});
+
+test("an action is validated at registration: an id for a name, a description, nothing else", () => {
+  const base = {
+    id: "SetupPreview",
+    version: "1.0.0",
+    description: "The setup as understood.",
+    props: defineProps({}),
+    renderer: { component: "SetupPreview", props: {} },
+  };
+  assert.throws(
+    () => defineComponent({ ...base, actions: { "confirm now": { description: "x" } } }),
+    /Component SetupPreview action must match/,
+  );
+  assert.throws(
+    () => defineComponent({ ...base, actions: { confirm: { description: "" } } }),
+    /Component SetupPreview action confirm description is required/,
+  );
+  assert.throws(
+    () => defineComponent({ ...base, actions: { confirm: { description: "x", handler: "run" } } }),
+    /Component SetupPreview action confirm may declare only description/,
+  );
+});

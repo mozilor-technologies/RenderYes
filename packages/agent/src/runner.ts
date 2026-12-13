@@ -48,6 +48,8 @@ export type AgentMessage =
       role: "event";
       type: string;
       data?: unknown;
+      /** Cards the host's code produced with it, kept for restoring the thread. */
+      cards?: AgentCard[];
       at: number;
     }
   | {

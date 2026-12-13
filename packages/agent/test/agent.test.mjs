@@ -263,7 +263,37 @@ test("a slow tool is cut off by the turn timeout", async () => {
   assert.equal(list.at(-1).kind, "timeout");
   const saved = await store.load(list[0].conversationId, "ana");
   const tool = saved.messages.find((message) => message.role === "tool");
-  assert.equal(tool.results[0].output.error, "Cancelled.");
+  assert.match(tool.results[0].output.error, /may still complete/);
+});
+
+test("a tool's own time limit cuts it off, and the turn carries on", async () => {
+  const slow = {
+    name: "slow",
+    description: "Slow.",
+    inputSchema: { type: "object" },
+    timeoutMs: 20,
+    run: () => new Promise(() => {}),
+  };
+  const { agent, model } = setup({
+    tools: [slow],
+    rounds: [[call("s", "slow", {})], [text("It is still going.")]],
+  });
+  // AbortSignal.timeout does not hold the process open; a server would.
+  const alive = setInterval(() => {}, 1000);
+  let list;
+  try {
+    list = await events(await agent.handle(post({ text: "wait" })));
+  } finally {
+    clearInterval(alive);
+  }
+  assert.equal(list.at(-1).type, "RUN_FINISHED");
+  const result = model.calls[1].messages.at(-1).results[0];
+  assert.equal(result.ok, false);
+  assert.match(result.output.error, /Do not run it again/);
+  assert.throws(
+    () => setup({ tools: [{ ...slow, timeoutMs: 0 }], rounds: [] }),
+    /positive timeoutMs/,
+  );
 });
 
 test("the second turn remembers the first, and the thread can be restored", async () => {

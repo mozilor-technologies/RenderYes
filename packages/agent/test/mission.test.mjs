@@ -365,6 +365,34 @@ test("the guard refuses an action until its step is reached", async () => {
   );
 });
 
+test("the guard can read the conversation the press came from, not only the latest", async () => {
+  const { agent, facts } = setup({
+    rounds: [
+      [call("s", "start_mission", {})],
+      [text("Let's start.")],
+      [text("Hello again.")],
+    ],
+  });
+  facts.emailVerified = true;
+  const session = { user: "ana", facts };
+  const started = await turn(agent, { text: "set up my workspace" });
+  const other = await turn(agent, { text: "just a question" });
+  const allows = (conversationId) =>
+    agent.missionAllows({ session, actionId: "apply_settings", conversationId });
+  assert.equal(await allows(undefined), false, "the latest has not started its steps");
+  assert.equal(await allows(started[0].conversationId), true);
+  assert.equal(await allows(other[0].conversationId), false);
+  assert.equal(
+    await agent.missionAllows({
+      session: { user: "ben", facts },
+      actionId: "apply_settings",
+      conversationId: started[0].conversationId,
+    }),
+    false,
+    "someone else's conversation",
+  );
+});
+
 test("wake runs a turn from an outside event, and listen delivers it to an open tab", async () => {
   const { agent, facts, feed, model } = setup({
     mission: { startsActive: true },

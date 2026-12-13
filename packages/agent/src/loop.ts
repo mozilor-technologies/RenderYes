@@ -14,6 +14,8 @@
  * - The model is never retried here; rounds, time and history are capped.
  * - What a tool returns reaches only the model. The visitor sees the reply and
  *   any cards; an error's detail goes to the host's error hook.
+ * - A tool with `confirm` never runs here. The model's call shows the person a
+ *   card, and only their press, through the agent's confirm route, runs it.
  */
 import type { ErrorObject, ValidateFunction } from "ajv";
 import Ajv2020 from "ajv/dist/2020.js";
@@ -38,7 +40,7 @@ export interface AgentToolContext<Session> {
    */
   request: Request;
   conversationId: string;
-  /** Aborted when the turn times out. */
+  /** Aborted when the tool or the turn runs out of time. */
   signal: AbortSignal;
 }
 
@@ -55,6 +57,17 @@ export interface AgentTool<Session = unknown> {
   /** Written for the model: what it does and when to use it. */
   description: string;
   inputSchema: JsonSchema;
+  /**
+   * Makes the person confirm before the tool runs, for a change they must
+   * agree to (creating an account, say). Returns the question their card asks,
+   * from the input the model gave. Their press runs exactly that input.
+   */
+  confirm?: (input: unknown) => string;
+  /**
+   * How long the tool may run, in ms. Default: the turn's limit. A tool that
+   * runs out of time is not stopped, so the model is told it may still finish.
+   */
+  timeoutMs?: number;
   run(
     input: unknown,
     context: AgentToolContext<Session>,
@@ -70,6 +83,8 @@ export interface TurnSettings<Session> {
   historyTurns: number;
   turnTimeoutMs: number;
   reportError: (error: unknown) => void;
+  /** Draws the card that asks the person to confirm a tool with `confirm`. */
+  confirmCard?: ConfirmCard;
   /** The daily spend cap: checked before every model call, charged after. */
   spend?: {
     allowed(): Promise<boolean>;
@@ -84,7 +99,30 @@ export interface TurnSettings<Session> {
 /** What started a turn: the visitor's message, or an event from the host's code. */
 export type TurnInput =
   | { kind: "message"; text: string; page?: string }
-  | { kind: "event"; type: string; data?: unknown };
+  | { kind: "event"; type: string; data?: unknown; cards?: AgentCard[] };
+
+/**
+ * Builds the card for a tool waiting on the person, with the host's own
+ * components. Called again with `closed` once they answer, to draw the answered
+ * card in its place: `answer` is "yes" or "no". The agent sets the card's id.
+ */
+export type ConfirmCard = (ask: {
+  confirmationId: string;
+  tool: string;
+  question: string;
+  closed?: { answer?: string };
+}) => AgentCard;
+
+/** The id of a confirm card, so its answered version takes the same place. */
+export const confirmCardId = (confirmationId: string) => `confirm-${confirmationId}`;
+
+/** The key a waiting tool's result carries, which the confirm route looks for. */
+export const CONFIRMATION_KEY = "confirmationId";
+
+/** Told to the model on every turn: a change needs the person to ask for it. */
+export const CHANGE_RULE =
+  "Change something only when the person asked for that change. If they asked a question " +
+  "about it, answer it and offer to make the change.";
 
 export interface Turn<Session> {
   conversation: Conversation;
@@ -103,6 +141,10 @@ export interface Turn<Session> {
 export const ROUND_CAP_REPLY =
   "I couldn't finish that. Could you ask in a different way?";
 const MODEL_FAILED = "Something went wrong on our side. Please try again.";
+/** What the model hears about a tool that ran out of time. */
+export const TOOL_TIMED_OUT =
+  "It did not finish in time and may still complete. Do not run it again; check " +
+  "whether it happened first.";
 const TIMED_OUT = "That took too long. Please try again.";
 const LIMIT_REACHED =
   "The assistant has reached its limit for today. Please try again tomorrow.";
@@ -123,15 +165,20 @@ export function prepareTools<Session>(tools: readonly AgentTool<Session>[]): {
     if (!TOOL_NAME.test(tool.name))
       throw new Error(`Tool name "${tool.name}" is not allowed`);
     if (byName.has(tool.name)) throw new Error(`Tool "${tool.name}" is registered twice`);
+    if (tool.timeoutMs !== undefined && !(tool.timeoutMs > 0)) {
+      throw new Error(`Tool "${tool.name}" needs a positive timeoutMs`);
+    }
     if (MISSION_TOOL_NAMES.includes(tool.name)) {
       throw new Error(`Tool name "${tool.name}" is reserved for mission mode`);
     }
     byName.set(tool.name, { tool, validate: ajv.compile(tool.inputSchema) });
   }
   return {
-    specs: tools.map(({ name, description, inputSchema }) => ({
+    specs: tools.map(({ name, description, inputSchema, confirm }) => ({
       name,
-      description,
+      description: confirm
+        ? `${description} The person confirms it with a button before it runs.`
+        : description,
       inputSchema,
     })),
     byName,
@@ -165,10 +212,14 @@ export async function runTurn<Session>(
           role: "event",
           type: input.type,
           ...(input.data !== undefined ? { data: input.data } : {}),
+          ...(input.cards?.length ? { cards: input.cards } : {}),
           at: Date.now(),
         };
   // Saved before the model runs, so a failed turn still keeps what was asked.
   await save([userMessage]);
+  if (input.kind === "event") {
+    for (const card of input.cards ?? []) send({ type: "CARD", card });
+  }
 
   /** Sends where the mission stands, and the pinned card when the state changed. */
   const announce = async (stateChanged: boolean) => {
@@ -232,9 +283,11 @@ export async function runTurn<Session>(
 
       try {
         for await (const part of model.run({
-          instructions: mission
-            ? `${settings.instructions}\n\n${mission.instructions()}`
-            : settings.instructions,
+          instructions: [
+            settings.instructions,
+            CHANGE_RULE,
+            ...(mission ? [mission.instructions()] : []),
+          ].join("\n\n"),
           messages: withoutCards(history),
           tools: toolsFor(prepared, mission),
           signal: controller.signal,
@@ -380,6 +433,35 @@ async function runTool<Session>(
       issues: describeIssues(entry.validate.errors),
     });
   }
+  if (entry.tool.confirm) {
+    const confirmationId = globalThis.crypto.randomUUID();
+    try {
+      const question = entry.tool.confirm(call.input);
+      const card = {
+        ...settings.confirmCard!({ confirmationId, tool: call.name, question }),
+        id: confirmCardId(confirmationId),
+      };
+      return {
+        result: {
+          id: call.id,
+          name: call.name,
+          ok: true,
+          output: {
+            [CONFIRMATION_KEY]: confirmationId,
+            waiting:
+              "The person was asked to confirm with a button. Nothing has run yet.",
+          },
+        },
+        cards: [card],
+      };
+    } catch (error) {
+      settings.reportError(error);
+      return fail({ error: "The tool failed." }, errorDetail(error));
+    }
+  }
+  const limit = entry.tool.timeoutMs
+    ? AbortSignal.any([signal, AbortSignal.timeout(entry.tool.timeoutMs)])
+    : signal;
   try {
     const outcome = await abortable(
       Promise.resolve(
@@ -387,17 +469,17 @@ async function runTool<Session>(
           session: turn.session,
           request: turn.request,
           conversationId: turn.conversation.id,
-          signal,
+          signal: limit,
         }),
       ),
-      signal,
+      limit,
     );
     return {
       result: { id: call.id, name: call.name, ok: true, output: outcome.result ?? null },
       cards: outcome.cards ?? [],
     };
   } catch (error) {
-    if (signal.aborted) return fail({ error: "Cancelled." });
+    if (limit.aborted) return fail({ error: TOOL_TIMED_OUT });
     settings.reportError(error);
     return fail({ error: "The tool failed." }, errorDetail(error));
   }
@@ -446,9 +528,14 @@ export function trimHistory(messages: AgentMessage[], turns: number): AgentMessa
  * model was not meant to see.
  */
 function withoutCards(messages: AgentMessage[]): AgentMessage[] {
-  return messages.map((message) =>
-    message.role === "tool" ? { ...message, cards: [] } : message,
-  );
+  return messages.map((message) => {
+    if (message.role === "tool") return { ...message, cards: [] };
+    if (message.role === "event" && message.cards) {
+      const { cards: _cards, ...rest } = message;
+      return rest;
+    }
+    return message;
+  });
 }
 
 function describeIssues(errors: ErrorObject[] | null | undefined): string[] {
@@ -457,7 +544,7 @@ function describeIssues(errors: ErrorObject[] | null | undefined): string[] {
     .map((issue) => `${issue.instancePath || "input"} ${issue.message}`);
 }
 
-function abortable<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
+export function abortable<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
   if (signal.aborted) return Promise.reject(new Error("aborted"));
   return new Promise<T>((resolve, reject) => {
     const onAbort = () => reject(new Error("aborted"));

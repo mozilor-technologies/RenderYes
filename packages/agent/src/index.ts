@@ -40,6 +40,7 @@ export {
   type AgentTool,
   type AgentToolContext,
   type AgentToolOutcome,
+  type ConfirmCard,
   type TurnInput,
 } from "./loop.js";
 export {

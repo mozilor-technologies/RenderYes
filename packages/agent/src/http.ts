@@ -5,6 +5,9 @@
  *   with the turn's events as Server-Sent Events.
  * - `GET {basePath}/conversation?id=…` answers with the visible thread, to
  *   restore it after a reload.
+ * - `POST {basePath}/confirm` takes `{ conversationId, confirmationId, answer }`,
+ *   the person's press on a tool's confirm card: `yes` runs the tool with the
+ *   input it was asked with, then the agent replies as from `/turn`.
  *
  * - `GET {basePath}/listen?id=…` streams turns of that conversation as they
  *   happen, including ones the host started with `wake`, so another tab sees them.
@@ -24,8 +27,18 @@ import {
   type EventChannel,
   type TurnLock,
 } from "./coordination.js";
+import { findPending } from "./confirm.js";
 import { encodeAgentEvent, type AgentCard, type AgentEvent } from "./events.js";
-import { prepareTools, runTurn, type AgentTool, type TurnInput } from "./loop.js";
+import {
+  abortable,
+  confirmCardId,
+  prepareTools,
+  runTurn,
+  TOOL_TIMED_OUT,
+  type AgentTool,
+  type ConfirmCard,
+  type TurnInput,
+} from "./loop.js";
 import { Limits, type LimitsConfig } from "./limits.js";
 import {
   actionAllowed,
@@ -73,6 +86,12 @@ export interface AgentConfig<Session> {
   conversationKey: (session: Session) => string | undefined;
   store?: ConversationStore;
   tools?: readonly AgentTool<Session>[];
+  /**
+   * The card that asks the person to confirm a tool with `confirm`, built from
+   * your own components. Its button sends the `confirmationId` to the confirm
+   * route. Required when any tool has `confirm`.
+   */
+  confirmCard?: ConfirmCard;
   /** Model calls per turn. Default 6. */
   maxRounds?: number;
   /** Earlier turns the model sees. Default 20. */
@@ -134,11 +153,16 @@ export interface Agent<Session = unknown> {
   wake(input: WakeInput<Session>): Promise<{ ok: true; turnId: string } | WakeRefusal>;
   /**
    * Mission mode: whether a catalog action may run now, from where the
-   * owner's latest conversation stands. Pass it to the server's
+   * conversation stands: `conversationId` when you know which one the press
+   * came from, else the owner's latest. Pass it to the server's
    * `allowExecution` hook so an out-of-order change is refused however it is
    * called. Actions no step gates are always allowed.
    */
-  missionAllows(input: { session: Session; actionId: string }): Promise<boolean>;
+  missionAllows(input: {
+    session: Session;
+    actionId: string;
+    conversationId?: string;
+  }): Promise<boolean>;
   /**
    * Gives a visitor's conversations to their account when they sign in, so
    * the thread and the mission carry on. Host code only, never a route: only
@@ -178,7 +202,10 @@ export const MAX_TEXT_LENGTH = 2_000;
 const MAX_PAGE_LENGTH = 500;
 const MAX_BODY_BYTES = 64_000;
 const CONVERSATION_ID = /^[A-Za-z0-9_-]{1,64}$/;
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const EVENT_TYPE = /^[A-Za-z0-9_.-]{1,64}$/;
+/** Written only by the confirm route; a host's wake cannot forge an answer. */
+const RESERVED_EVENTS = ["confirmation", "confirmation_result"];
 const LISTEN_PING_MS = 25_000;
 const DEFAULT_PAGE = 50;
 const MAX_PAGE = 200;
@@ -190,6 +217,9 @@ export function createAgent<Session>(config: AgentConfig<Session>): Agent<Sessio
   }
   if (config.mode === "mission" && !config.mission) {
     throw new Error("createAgent: mission mode needs `mission` config");
+  }
+  if (config.tools?.some((tool) => tool.confirm) && !config.confirmCard) {
+    throw new Error("createAgent: a tool with `confirm` needs `confirmCard`");
   }
   const store = config.store ?? createMemoryConversationStore();
   const prepared = prepareTools(config.tools ?? []);
@@ -206,6 +236,10 @@ export function createAgent<Session>(config: AgentConfig<Session>): Agent<Sessio
   const turnTimeoutMs = config.turnTimeoutMs ?? 60_000;
   // Outlives the turn's own timeout, which still leaves the record to save.
   const lockTtlMs = turnTimeoutMs + 30_000;
+  // A confirmed tool runs first, under the same lock, for up to its own limit.
+  const confirmLockTtlMs =
+    lockTtlMs +
+    Math.max(turnTimeoutMs, ...(config.tools ?? []).map((t) => t.timeoutMs ?? 0));
 
   async function missionFacts(
     session: Session,
@@ -234,8 +268,16 @@ export function createAgent<Session>(config: AgentConfig<Session>): Agent<Sessio
     emit?: (event: AgentEvent) => void;
     isOpen: () => boolean;
     lockToken: string;
+    /**
+     * Runs first, inside the turn, so the visitor sees it start: a confirmed
+     * tool. Gives the turn its input and the call for the record.
+     */
+    runFirst?: (
+      send: (event: Record<string, unknown> & { type: AgentEvent["type"] }) => void,
+    ) => Promise<{ input: TurnInput; toolCall: TurnRecord["toolCalls"][number] }>;
   }): Promise<string> {
-    const { conversation, request, input } = args;
+    const { conversation, request } = args;
+    let input = args.input;
     const runId = `run-${globalThis.crypto.randomUUID()}`;
     const reportError = (error: unknown) => config.onError?.(error, request);
     const emit = (event: AgentEvent) => {
@@ -271,6 +313,13 @@ export function createAgent<Session>(config: AgentConfig<Session>): Agent<Sessio
         conversationId: conversation.id,
         turnId: runId,
       });
+      if (args.runFirst) {
+        const first = await args.runFirst((event) =>
+          emit({ ...event, runId, timestamp: Date.now() } as AgentEvent),
+        );
+        input = first.input;
+        record.toolCalls.push(first.toolCall);
+      }
       if (mission) {
         const saved: MissionRecord = conversation.mission ?? newMissionRecord(mission);
         const facts = await missionFacts(args.session, saved.state, request);
@@ -288,6 +337,7 @@ export function createAgent<Session>(config: AgentConfig<Session>): Agent<Sessio
           turnTimeoutMs,
           reportError,
           spend,
+          ...(config.confirmCard ? { confirmCard: config.confirmCard } : {}),
         },
         prepared,
         {
@@ -380,17 +430,8 @@ export function createAgent<Session>(config: AgentConfig<Session>): Agent<Sessio
     }
     const who = await admitted(request);
     if (who instanceof Response) return who;
-
-    const raw = await readCapped(request, MAX_BODY_BYTES);
-    if (raw === undefined) return json(413, { ok: false, error: "Request too large." });
-    let body: unknown;
-    try {
-      body = JSON.parse(raw);
-    } catch {
-      return json(400, { ok: false, error: "The body must be JSON." });
-    }
-    if (!isRecord(body))
-      return json(400, { ok: false, error: "The body must be an object." });
+    const body = await readBody(request);
+    if (body instanceof Response) return body;
 
     const text = typeof body.text === "string" ? body.text.trim() : "";
     if (!text || text.length > MAX_TEXT_LENGTH) {
@@ -419,7 +460,226 @@ export function createAgent<Session>(config: AgentConfig<Session>): Agent<Sessio
     if (!lockToken) {
       return json(409, { ok: false, error: "Wait for the current reply to finish." });
     }
+    return streamTurn({
+      conversation,
+      session: who.session,
+      request,
+      input: { kind: "message", text, ...(page ? { page: page as string } : {}) },
+      lockToken,
+    });
+  }
 
+  /** The person's answer on a confirm card: runs the asked tool on yes, then a turn. */
+  async function confirm(request: Request): Promise<Response> {
+    const contentType = request.headers.get("content-type") ?? "";
+    if (!contentType.toLowerCase().includes("application/json")) {
+      return json(415, { ok: false, error: "Send the answer as JSON." });
+    }
+    const who = await admitted(request);
+    if (who instanceof Response) return who;
+    const body = await readBody(request);
+    if (body instanceof Response) return body;
+    const { conversationId, confirmationId, answer } = body;
+    if (
+      !isConversationId(conversationId) ||
+      typeof confirmationId !== "string" ||
+      !UUID.test(confirmationId) ||
+      (answer !== "yes" && answer !== "no")
+    ) {
+      return json(400, {
+        ok: false,
+        error: 'Send the conversationId, the confirmationId and "yes" or "no".',
+      });
+    }
+    if (!(await store.load(conversationId, who.key))) {
+      return json(404, { ok: false, error: "Conversation not found." });
+    }
+    const lockToken = await lock.acquire(conversationId, who.key, confirmLockTtlMs);
+    if (!lockToken) {
+      return json(409, { ok: false, error: "Wait for the current reply to finish." });
+    }
+    let handedOver = false;
+    try {
+      // Read again under the lock, so two presses cannot both run the tool.
+      const conversation = await store.load(conversationId, who.key);
+      if (!conversation)
+        return json(404, { ok: false, error: "Conversation not found." });
+      const pending = findPending(
+        conversation.messages,
+        confirmationId,
+        Date.now(),
+        (name) => Boolean(prepared.byName.get(name)?.tool.confirm),
+      );
+      if (!pending.ok) return json(pending.status, { ok: false, error: pending.error });
+      const entry = prepared.byName.get(pending.tool)!;
+      // The card again, answered, in the same place: live now and on restore.
+      let closed: AgentCard[] = [];
+      try {
+        closed = [
+          {
+            ...config.confirmCard!({
+              confirmationId,
+              tool: pending.tool,
+              question: entry.tool.confirm!(pending.input),
+              closed: { answer },
+            }),
+            id: confirmCardId(confirmationId),
+          },
+        ];
+      } catch (error) {
+        config.onError?.(error, request);
+      }
+
+      const answeredEvent: TurnInput = {
+        kind: "event",
+        type: "confirmation",
+        data: { confirmationId, tool: pending.tool, answer },
+        ...(closed.length ? { cards: closed } : {}),
+      };
+      if (answer === "yes") {
+        if (!(await toolOpen(conversation, who.session, pending.tool, request))) {
+          return json(409, { ok: false, error: "That can't be done at this step." });
+        }
+        // Marked answered before the tool runs: if anything fails after it,
+        // a second press is refused rather than running the tool again.
+        await store.append(conversationId, who.key, [
+          {
+            role: "event",
+            type: "confirmation",
+            data: { confirmationId, tool: pending.tool, answer },
+            ...(closed.length ? { cards: closed } : {}),
+            at: Date.now(),
+          },
+        ]);
+      }
+      const toolTimeoutMs = entry.tool.timeoutMs ?? turnTimeoutMs;
+      handedOver = true;
+      return streamTurn({
+        conversation,
+        session: who.session,
+        request,
+        input: answeredEvent,
+        lockToken,
+        ...(answer === "yes"
+          ? {
+              runFirst: async (send) => {
+                for (const card of closed) send({ type: "CARD", card });
+                const started = Date.now();
+                send({
+                  type: "TOOL_CALL_START",
+                  toolCallId: confirmationId,
+                  toolName: pending.tool,
+                });
+                const signal = AbortSignal.timeout(toolTimeoutMs);
+                let ran: { ok: boolean; result: unknown; cards: AgentCard[] };
+                let error: string | undefined;
+                try {
+                  const outcome = await abortable(
+                    Promise.resolve(
+                      entry.tool.run(pending.input, {
+                        session: who.session,
+                        request,
+                        conversationId,
+                        signal,
+                      }),
+                    ),
+                    signal,
+                  );
+                  ran = {
+                    ok: true,
+                    result: outcome.result ?? null,
+                    cards: outcome.cards ?? [],
+                  };
+                } catch (thrown) {
+                  config.onError?.(thrown, request);
+                  error = errorDetail(thrown);
+                  ran = {
+                    ok: false,
+                    result: {
+                      error: signal.aborted ? TOOL_TIMED_OUT : "It could not be done.",
+                    },
+                    cards: [],
+                  };
+                }
+                const durationMs = Date.now() - started;
+                send({
+                  type: "TOOL_CALL_END",
+                  toolCallId: confirmationId,
+                  toolName: pending.tool,
+                  ok: ran.ok,
+                  durationMs,
+                });
+                return {
+                  input: {
+                    kind: "event",
+                    type: "confirmation_result",
+                    data: {
+                      confirmationId,
+                      tool: pending.tool,
+                      ok: ran.ok,
+                      result: ran.result,
+                    },
+                    ...(ran.cards.length ? { cards: ran.cards } : {}),
+                  },
+                  toolCall: {
+                    id: confirmationId,
+                    name: pending.tool,
+                    input: pending.input,
+                    output: ran.result,
+                    ok: ran.ok,
+                    durationMs,
+                    ...(error ? { error } : {}),
+                  },
+                };
+              },
+            }
+          : {}),
+      });
+    } finally {
+      if (!handedOver) {
+        await lock
+          .release(conversationId, lockToken)
+          .catch((error: unknown) => config.onError?.(error, request));
+      }
+    }
+  }
+
+  /** In mission mode a step's tools are open only while it is current, at the press too. */
+  async function toolOpen(
+    conversation: Conversation,
+    session: Session,
+    tool: string,
+    request: Request,
+  ): Promise<boolean> {
+    if (!mission) return true;
+    const saved = conversation.mission ?? newMissionRecord(mission);
+    const facts = await missionFacts(session, saved.state, request);
+    return new MissionTurn(mission, saved, facts).openTools([tool]).has(tool);
+  }
+
+  async function readBody(request: Request): Promise<Record<string, unknown> | Response> {
+    const raw = await readCapped(request, MAX_BODY_BYTES);
+    if (raw === undefined) return json(413, { ok: false, error: "Request too large." });
+    let body: unknown;
+    try {
+      body = JSON.parse(raw);
+    } catch {
+      return json(400, { ok: false, error: "The body must be JSON." });
+    }
+    if (!isRecord(body))
+      return json(400, { ok: false, error: "The body must be an object." });
+    return body;
+  }
+
+  /** Runs a turn the person started and streams its events back. Takes over the lock. */
+  function streamTurn(args: {
+    conversation: Conversation;
+    session: Session;
+    request: Request;
+    input: TurnInput;
+    lockToken: string;
+    runFirst?: Parameters<typeof executeTurn>[0]["runFirst"];
+  }): Response {
     const encoder = new TextEncoder();
     let open = true;
     const stream = new ReadableStream<Uint8Array>({
@@ -428,10 +688,7 @@ export function createAgent<Session>(config: AgentConfig<Session>): Agent<Sessio
       },
       async start(controller) {
         await executeTurn({
-          conversation,
-          session: who.session,
-          request,
-          input: { kind: "message", text, ...(page ? { page: page as string } : {}) },
+          ...args,
           trigger: "visitor",
           emit: (event) => {
             if (!open) return;
@@ -444,7 +701,6 @@ export function createAgent<Session>(config: AgentConfig<Session>): Agent<Sessio
             }
           },
           isOpen: () => open,
-          lockToken,
         });
         try {
           controller.close();
@@ -600,7 +856,8 @@ export function createAgent<Session>(config: AgentConfig<Session>): Agent<Sessio
     });
     if (
       !isConversationId(input.conversationId) ||
-      !EVENT_TYPE.test(input.event?.type ?? "")
+      !EVENT_TYPE.test(input.event?.type ?? "") ||
+      RESERVED_EVENTS.includes(input.event.type)
     ) {
       return refuse("invalid");
     }
@@ -627,14 +884,23 @@ export function createAgent<Session>(config: AgentConfig<Session>): Agent<Sessio
     return { ok: true as const, turnId };
   }
 
-  async function missionAllows(input: { session: Session; actionId: string }) {
+  async function missionAllows(input: {
+    session: Session;
+    actionId: string;
+    conversationId?: string;
+  }) {
     if (!mission || !mission.gatedActions.has(input.actionId)) return true;
     const key = config.conversationKey(input.session);
     if (!key) return false;
-    const latest = await store.latest(key);
-    if (!latest?.mission) return false;
-    const facts = await missionFacts(input.session, latest.mission.state);
-    return actionAllowed(mission, latest.mission, facts, input.actionId);
+    const found =
+      input.conversationId === undefined
+        ? await store.latest(key)
+        : isConversationId(input.conversationId)
+          ? await store.load(input.conversationId, key)
+          : undefined;
+    if (!found?.mission) return false;
+    const facts = await missionFacts(input.session, found.mission.state);
+    return actionAllowed(mission, found.mission, facts, input.actionId);
   }
 
   async function handOver(input: { from: Session; to: Session }) {
@@ -689,6 +955,11 @@ export function createAgent<Session>(config: AgentConfig<Session>): Agent<Sessio
       if (path === `${basePath}/turn`) {
         return request.method === "POST" ? await turn(request) : methodNotAllowed("POST");
       }
+      if (path === `${basePath}/confirm`) {
+        return request.method === "POST"
+          ? await confirm(request)
+          : methodNotAllowed("POST");
+      }
       const adminBase = `${basePath}/admin/conversations`;
       if (path === adminBase || path.startsWith(`${adminBase}/`)) {
         return await admin(request, url, path.slice(adminBase.length));
@@ -713,11 +984,20 @@ export function createAgent<Session>(config: AgentConfig<Session>): Agent<Sessio
 
 export function visibleThread(messages: AgentMessage[]): ThreadItem[] {
   const items: ThreadItem[] = [];
+  // A card sent again with its id (an answered confirm card) takes the first one's place.
+  const placed = new Map<string, number>();
+  const addCard = (card: AgentCard, at: number) => {
+    const index = placed.get(card.id);
+    if (index !== undefined) items[index] = { role: "card", card, at: items[index]!.at };
+    else {
+      placed.set(card.id, items.length);
+      items.push({ role: "card", card, at });
+    }
+  };
   for (const message of messages) {
-    if (message.role === "tool") {
-      for (const card of message.cards)
-        items.push({ role: "card", card, at: message.at });
-    } else if (message.role !== "event" && message.text) {
+    if (message.role === "tool" || message.role === "event") {
+      for (const card of message.cards ?? []) addCard(card, message.at);
+    } else if (message.text) {
       items.push({ role: message.role, text: message.text, at: message.at });
     }
   }

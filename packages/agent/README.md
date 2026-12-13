@@ -48,6 +48,50 @@ A tool is `{ name, description, inputSchema, run(input, context) }`. The input
 is checked against `inputSchema` before `run` sees it. `run` returns
 `{ result, cards? }`: `result` goes to the model, `cards` to the visitor.
 
+The model is told, every turn, to change something only when the person asked
+for that change, and to answer a question about a change instead of making it.
+
+## Tools that need a press
+
+```ts
+const createAccount = {
+  name: "create_account",
+  description: "Create the person's account.",
+  inputSchema: {
+    type: "object",
+    required: ["email"],
+    properties: { email: { type: "string" } },
+  },
+  confirm: (input) => `Create an account for ${input.email}?`,
+  run: (input, context) => createAccountFor(context.session, input),
+};
+
+createAgent({
+  tools: [createAccount],
+  confirmCard: ({ confirmationId, tool, question }) =>
+    yourConfirmCard(confirmationId, question),
+  // ...
+});
+```
+
+A tool with `confirm` never runs when the model calls it. The person gets the
+card `confirmCard` draws, from your own components, and the model is told it
+waits. The card's button posts `{ conversationId, confirmationId, answer }` to
+`POST /confirm`; `yes` marks the request answered, runs the tool
+with the input the model asked with (nothing in the press can change it), then
+the agent replies with the outcome. The reply streams from the press, so the
+page sees `TOOL_CALL_START` at once and `TOOL_CALL_END` when the tool is done.
+On either answer `confirmCard` is called again with `closed: { answer }`, and
+that card is sent with the same id, so the thread shows the answered card where
+the question was, live and when restored. If anything fails
+after the mark, a second press is refused rather than running the tool again. A request is answered once, is replaced when the model
+asks the same tool again, and lapses after 15 minutes. In mission mode the
+tool's step must still be current at the press.
+
+Any tool may set `timeoutMs`, how long it may run; the default is the turn's
+limit. A tool that runs out of time is not stopped, so the model is told it may
+still complete and to check before running it again.
+
 ## Routes
 
 All under `basePath` (default `/api/agent`). The visitor routes resolve the
@@ -57,13 +101,14 @@ not resolve gets 401.
 | Route                           | What it does                                                                                                                                                                      |
 | ------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `POST /turn`                    | `{ text, conversationId?, page? }` as JSON. Streams the turn as server-sent events. Starts a conversation when `conversationId` is absent. A second turn while one runs gets 409. |
+| `POST /confirm`                 | `{ conversationId, confirmationId, answer: "yes" \| "no" }` as JSON, from a confirm card. Streams the agent's reply. 404 unknown, 409 answered or replaced, 410 lapsed.           |
 | `GET /conversation?id=`         | The visible thread (messages and cards, never tool calls), whether a turn is running, and in mission mode where the steps stand.                                                  |
 | `GET /listen?id=`               | Server-sent events for turns started elsewhere: another tab, or `wake`.                                                                                                           |
 | `GET /admin/conversations`      | Owner only, with `requireAdmin`. Paged list; filter by `since`, `until`, `outcome`.                                                                                               |
 | `GET /admin/conversations/{id}` | Owner only. The whole conversation with every turn record.                                                                                                                        |
 
 Text is 1 to 2,000 characters; `page` (where the visitor is, in your words) up
-to 500. `POST /turn` must be `application/json`, so another site's form cannot
+to 500. `POST /turn` and `POST /confirm` must be `application/json`, so another site's form cannot
 post as the visitor.
 
 ## The stream
@@ -148,10 +193,14 @@ createAgent({
   the page can put the step rail away. A finished mission is never marked
   stuck.
 - `readFirst(text, state)` reads a message before the model does.
-- `agent.missionAllows({ session, actionId })` says whether a step-gated
-  action may run. Pass it to the server's `allowExecution` hook.
+- `agent.missionAllows({ session, actionId, conversationId? })` says whether
+  a step-gated action may run, from the conversation the press came from when
+  you pass it, else the owner's latest. Pass it to the server's
+  `allowExecution` hook.
 - `agent.wake({ conversationId, owner, session, event })` runs a turn for
-  something that happened elsewhere; open tabs see it on `/listen`.
+  something that happened elsewhere; open tabs see it on `/listen`. The event
+  types `confirmation` and `confirmation_result` belong to `/confirm` and are
+  refused.
 
 ## Sign-in
 

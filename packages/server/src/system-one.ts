@@ -348,18 +348,24 @@ export function guardPrompt(
  * field ("politics and business"), which a single request expresses as an
  * any-group. With no vocabulary hit on both sides there is no way to know
  * what the second ask is, so it is not the fast path's to answer.
+ *
+ * Two values means two things the visitor named. A catalog that lists one
+ * value under two spellings ("Quebec", "QUEBEC") gets two hits from one word,
+ * and they count once.
  */
 export function looksCompound(
   prompt: string,
   vocabulary: readonly VocabularyHit[],
 ): boolean {
   if (!CONJUNCTION.test(prompt.replace(LEADING_CONJUNCTION, ""))) return false;
-  const perField = new Map<string, number>();
+  const perField = new Map<string, Set<string>>();
   for (const hit of vocabulary) {
     const key = `${hit.kind}:${hit.name}`;
-    perField.set(key, (perField.get(key) ?? 0) + 1);
+    const named = perField.get(key) ?? new Set<string>();
+    named.add(tokenize(hit.value).join(" "));
+    perField.set(key, named);
   }
-  return ![...perField.values()].some((count) => count >= 2);
+  return ![...perField.values()].some((named) => named.size >= 2);
 }
 
 /* ------------------------------------------------------------------------ */
@@ -734,6 +740,62 @@ const LIMIT_ARGUMENT_NAMES = new Set([
   "max_results",
 ]);
 
+/**
+ * The longest declared value list the rules read and match a prompt against.
+ *
+ * A list is a field's or an argument's `enum` (or its `items.enum`). Matching
+ * is plain code over the visitor's words: no value is sent to the decision
+ * model, which sees ids and purpose lines only, so this is not a token
+ * budget. It is a different limit from the 32 values the language model's
+ * planning contract shows as `allowedValues` (`declaredFieldEnumValues`),
+ * which pays for every value on every compose and stays where it is.
+ *
+ * What the ceiling bounds is the work one request does on a catalog nobody
+ * tuned for it — every value of the decided capability is tokenised and
+ * compared with the prompt — and how far a list can grow before ordinary
+ * words start to be values. Two hundred holds the lists a visitor names
+ * members of: the 193 member states of the UN, a country's states or
+ * provinces, a site's categories. It does not hold every such list — ISO
+ * 3166 names 249 countries and territories.
+ *
+ * A longer list is not read at all, rather than read in part: its field gives
+ * the rules no words, exactly as a field with no declared values does, so a
+ * prompt that names one is answered without that filter or argument. Half a
+ * list would match "Austria" and silently ignore "Zambia".
+ */
+export const SYSTEM_ONE_MAX_DECLARED_VALUES = 200;
+
+/**
+ * A list this short is read whatever it holds, as it always was. It is the
+ * bound the rules used to share with the planning contract, kept here so that
+ * no catalog that worked before reads differently now.
+ */
+const VALUES_READ_AS_DECLARED = 32;
+
+/** One run of at most three ASCII letters or digits: `IT`, `USD`, `ok`, `10`. */
+const CODE_LIKE = /^[A-Za-z0-9]{1,3}$/;
+
+/**
+ * Whether a list is one of codes rather than names: most of its values are a
+ * single run of at most three letters or digits, as ISO language, currency
+ * and state codes are.
+ *
+ * Codes are ordinary words. Against the ISO two-letter language codes, "show
+ * it as a table" names Italian and Assamese; against the currency codes,
+ * "show all orders" names the Albanian lek. A list of up to 32 values is read
+ * regardless, because it always was; a longer list of codes was never read,
+ * and reading it now would turn prompts that were answered into prompts
+ * filtered by a word the visitor used in passing — and, with two such words,
+ * switch the compound guard off. So it stays unread, whole.
+ */
+function isCodeList(values: readonly unknown[]): boolean {
+  let codes = 0;
+  for (const value of values) {
+    if (typeof value === "string" && CODE_LIKE.test(value.trim())) codes += 1;
+  }
+  return codes * 2 > values.length;
+}
+
 /** Catalog values a prompt can name for one capability: enum arguments and enum filter fields. */
 export function catalogVocabulary(
   capability: PlannerCapability,
@@ -757,13 +819,7 @@ export function catalogVocabulary(
   if (dataType && isListShaped(capability.output.shape)) {
     for (const field of plannableFilterFields(capability)) {
       const schema = properties(dataType.schema)[field];
-      // The same derivation validation enforces, where the field is scalar;
-      // a list field keeps its values under `items`, which validation does
-      // not restrict and the contract does not show.
-      const values =
-        declaredFieldEnumValues(dataType, field)?.filter(
-          (value): value is string => typeof value === "string",
-        ) ?? (schema ? enumValues(schema) : undefined);
+      const values = filterFieldValues(dataType, field, schema);
       if (!values) continue;
       const semanticType = (dataType.fields as Record<string, { semanticType?: string }>)[
         field
@@ -783,15 +839,89 @@ export function catalogVocabulary(
   return entries.filter((entry) => entry.tokens.length > 0);
 }
 
-/** Every vocabulary entry whose tokens appear, in order, in the prompt. */
+/** A declared list the rules do not read, for telling the host once. */
+interface UnreadValueList {
+  kind: VocabularyHit["kind"];
+  name: string;
+  count: number;
+  /** Longer than the ceiling, or a list of more than 32 codes. */
+  why: "too-long" | "codes";
+}
+
+/**
+ * The declared lists of one capability that `catalogVocabulary` leaves out:
+ * the same arguments and plannable filter fields, where the list is longer
+ * than the ceiling or is one of codes. A list the rules skip for any other
+ * reason (it holds a number, or an object) was never one a visitor names.
+ */
+function unreadValueLists(
+  capability: PlannerCapability,
+  dataType: PlannerManifest["dataTypes"][number] | undefined,
+): UnreadValueList[] {
+  const unread: UnreadValueList[] = [];
+  const note = (
+    kind: UnreadValueList["kind"],
+    name: string,
+    schema: Record<string, unknown> | undefined,
+  ): void => {
+    if (!schema) return;
+    const source =
+      isArraySchema(schema) && isPlainRecord(schema.items) ? schema.items : schema;
+    const values = source.enum;
+    if (!Array.isArray(values) || readableEnum(source)) return;
+    if (values.length > SYSTEM_ONE_MAX_DECLARED_VALUES) {
+      unread.push({ kind, name, count: values.length, why: "too-long" });
+    } else if (values.length > VALUES_READ_AS_DECLARED) {
+      unread.push({ kind, name, count: values.length, why: "codes" });
+    }
+  };
+  for (const [name, schema] of Object.entries(properties(capability.inputSchema))) {
+    note("param", name, schema);
+  }
+  if (dataType && isListShaped(capability.output.shape)) {
+    const fields = properties(dataType.schema);
+    for (const field of plannableFilterFields(capability)) {
+      note("filter", field, fields[field]);
+    }
+  }
+  return unread;
+}
+
+/**
+ * Every vocabulary entry the prompt names: its tokens appear, in order, in
+ * the prompt, and at least once not inside a longer value of the same field.
+ *
+ * "West Virginia" names West Virginia. The word "Virginia" is in it, but the
+ * visitor did not name Virginia, and reading it as both would filter by a
+ * place nobody asked for and hand the compound guard two values where one was
+ * typed. "Virginia and West Virginia" names both: there the shorter value
+ * stands on its own. Only a value of the same argument or field shadows
+ * another; what two fields each declare is matched in each.
+ */
 export function matchVocabulary(
   prompt: string,
   vocabulary: readonly VocabularyEntry[],
 ): VocabularyHit[] {
   const words = tokenize(prompt);
-  const hits: VocabularyHit[] = [];
+  const found: { entry: VocabularyEntry; starts: number[] }[] = [];
   for (const entry of vocabulary) {
-    if (!containsSequence(words, entry.tokens)) continue;
+    const starts = occurrences(words, entry.tokens);
+    if (starts.length > 0) found.push({ entry, starts });
+  }
+  const hits: VocabularyHit[] = [];
+  for (const { entry, starts } of found) {
+    const length = entry.tokens.length;
+    const shadowedAt = (start: number): boolean =>
+      found.some(
+        (other) =>
+          other.entry.kind === entry.kind &&
+          other.entry.name === entry.name &&
+          other.entry.tokens.length > length &&
+          other.starts.some(
+            (at) => at <= start && start + length <= at + other.entry.tokens.length,
+          ),
+      );
+    if (starts.every(shadowedAt)) continue;
     const { tokens: _tokens, ...hit } = entry;
     hits.push(hit);
   }
@@ -819,18 +949,17 @@ function stem(word: string): string {
   return word;
 }
 
-function containsSequence(
-  words: readonly string[],
-  sequence: readonly string[],
-): boolean {
-  if (sequence.length === 0 || sequence.length > words.length) return false;
+/** Every position in `words` at which `sequence` starts. */
+function occurrences(words: readonly string[], sequence: readonly string[]): number[] {
+  const starts: number[] = [];
+  if (sequence.length === 0) return starts;
   outer: for (let start = 0; start + sequence.length <= words.length; start += 1) {
     for (let offset = 0; offset < sequence.length; offset += 1) {
       if (words[start + offset] !== sequence[offset]) continue outer;
     }
-    return true;
+    starts.push(start);
   }
-  return false;
+  return starts;
 }
 
 /* ------------------------------------------------------------------------ */
@@ -1804,6 +1933,42 @@ export function createSystemOnePlanProvider(
     timer.unref?.();
     ping();
   }
+  /**
+   * The catalog values the prompt names for a capability. The first time a
+   * capability of a catalog is read, any declared list the rules leave out
+   * is named in a warning, once: an unread list fails quietly — the prompt
+   * is answered without the filter — and the owner is the one who can
+   * shorten it or declare names.
+   */
+  const warnedCapabilities = new Set<string>();
+  const vocabularyOf = (
+    prompt: string,
+    capabilityId: string,
+    planning: PlanningContext,
+  ): VocabularyHit[] => {
+    const manifest = planning.plannerManifest;
+    const key = `${manifest.catalogHash}:${capabilityId}`;
+    if (!warnedCapabilities.has(key)) {
+      warnedCapabilities.add(key);
+      const capability = manifest.capabilities.find(
+        (candidate) => candidate.id === capabilityId,
+      );
+      const dataType = manifest.dataTypes.find(
+        (candidate) => candidate.id === capability?.output.dataTypeId,
+      );
+      for (const list of capability ? unreadValueLists(capability, dataType) : []) {
+        const where = `${list.kind === "param" ? "argument" : "filter field"} "${list.name}"`;
+        const why =
+          list.why === "too-long"
+            ? `more than the ${SYSTEM_ONE_MAX_DECLARED_VALUES} System One reads`
+            : `mostly codes of three characters or fewer, which System One reads only up to ${VALUES_READ_AS_DECLARED}`;
+        console.warn(
+          `[planner:${config.id}] ${capabilityId}: ${where} declares ${list.count} values, ${why}; a prompt that names one is answered without it`,
+        );
+      }
+    }
+    return vocabularyFor(prompt, capabilityId, planning);
+  };
   const decide = async (prompt: string, questions: SystemOneQuestions) => {
     inflight += 1;
     try {
@@ -1985,7 +2150,7 @@ export function createSystemOnePlanProvider(
       return undefined;
     const guard = guardPrompt(
       prompt,
-      vocabularyFor(prompt, forced.capabilityId, planning),
+      vocabularyOf(prompt, forced.capabilityId, planning),
       { freeText: freeTextFor(forced.capabilityId, planning) },
     );
     if (guard) {
@@ -2012,7 +2177,7 @@ export function createSystemOnePlanProvider(
   ) => {
     const decision = await decide(prompt, questions);
     const vocabulary = decision.ok
-      ? vocabularyFor(prompt, decision.capabilityId, planning)
+      ? vocabularyOf(prompt, decision.capabilityId, planning)
       : [];
     const declined = hostRefused(prompt, decision, stage);
     if (declined) return { decision, ...declined };
@@ -2183,7 +2348,7 @@ export function createSystemOnePlanProvider(
           decide(prompt, questions),
         ]);
         const vocabulary = decision.ok
-          ? vocabularyFor(prompt, decision.capabilityId, planning)
+          ? vocabularyOf(prompt, decision.capabilityId, planning)
           : [];
         const declined = hostRefused(prompt, decision, planning.stage);
         const forced = declined
@@ -2225,7 +2390,7 @@ export function createSystemOnePlanProvider(
           stage: planning.stage,
           chosenCapabilityId: chosen,
           capabilityIds: planning.capabilityIds,
-          vocabulary: vocabularyFor(prompt, chosen, planning),
+          vocabulary: vocabularyOf(prompt, chosen, planning),
           hasFallback: Boolean(fallback),
           freeText: freeTextFor(chosen, planning),
         });
@@ -2376,15 +2541,57 @@ function properties(schema: unknown): Record<string, Record<string, unknown>> {
   );
 }
 
-/** String enum values on a schema or on its `items`, bounded like the contract's own derivation. */
+/**
+ * A schema's own `enum`, when it is one the rules read: up to 32 values of
+ * any kind, or up to `SYSTEM_ONE_MAX_DECLARED_VALUES` that are names rather
+ * than codes.
+ */
+function readableEnum(schema: Record<string, unknown>): unknown[] | undefined {
+  const values = schema.enum;
+  if (!Array.isArray(values) || values.length === 0) return undefined;
+  if (values.length <= VALUES_READ_AS_DECLARED) return values;
+  if (values.length > SYSTEM_ONE_MAX_DECLARED_VALUES || isCodeList(values))
+    return undefined;
+  return values;
+}
+
+/** String enum values on a schema or on its `items`, where the list is one the rules read. */
 function enumValues(schema: Record<string, unknown>): string[] | undefined {
   const source =
     isArraySchema(schema) && isPlainRecord(schema.items) ? schema.items : schema;
-  const values = source.enum;
-  if (!Array.isArray(values) || values.length === 0 || values.length > 32)
-    return undefined;
+  const values = readableEnum(source);
+  if (!values) return undefined;
   const strings = values.filter((value): value is string => typeof value === "string");
   return strings.length === values.length ? strings : undefined;
+}
+
+/**
+ * The strings a plannable filter field declares.
+ *
+ * A scalar field of at most 32 values is read by the contract's own
+ * derivation, so the rules name exactly the list validation enforces. A
+ * longer scalar list is one the contract shows no model and validation does
+ * not restrict; it is read here the same way — any primitives, so a nullable
+ * field's `null` is skipped rather than disqualifying the list — under this
+ * module's own bounds (`readableEnum`). A list field keeps its values under
+ * `items`, which validation does not restrict and the contract does not show
+ * at any length.
+ */
+function filterFieldValues(
+  dataType: PlannerManifest["dataTypes"][number],
+  field: string,
+  schema: Record<string, unknown> | undefined,
+): string[] | undefined {
+  const isString = (value: unknown): value is string => typeof value === "string";
+  const shown = declaredFieldEnumValues(dataType, field);
+  if (shown) return shown.filter(isString);
+  if (!schema) return undefined;
+  if (isArraySchema(schema)) return enumValues(schema);
+  const values = readableEnum(schema);
+  if (!values) return undefined;
+  const primitive = (value: unknown): boolean =>
+    value === null || ["string", "number", "boolean"].includes(typeof value);
+  return values.every(primitive) ? values.filter(isString) : undefined;
 }
 
 function isArraySchema(schema: Record<string, unknown>): boolean {

@@ -634,6 +634,17 @@ limit, remove, reorder and set-input operations; the package
 does not ship controls for every refinement. A model is invoked again only for
 a semantic revision the visitor submits.
 
+### 5a. Act (deterministic, visitor-initiated)
+
+A component may declare that one of its presses `runs` an action the host
+registered in the capability catalog. The press goes to `/api/actions` as
+itself — name, component, surface, node, context — never as text. The server
+checks the published UI catalog wired that pair, resolves the session, validates
+the input, resolves declared identity, and either runs the host's code or
+answers with a single-use confirmation token the next press must carry. Every
+outcome is audited. No stage above this one can reach it: the planner manifest
+carries no actions and a plan cannot name one.
+
 ### 6. Persist
 
 Save the `Plan`, prompt, owner key, catalog fingerprints, and metadata. Do not

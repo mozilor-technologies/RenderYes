@@ -2,16 +2,21 @@ import {
   createComponentImplementation,
   type ReactComponentImplementation,
 } from "@a2ui/react/v0_9";
-import { DynamicValueSchema, type ComponentApi } from "@a2ui/web_core/v0_9";
+import {
+  DynamicValueSchema,
+  type ComponentApi,
+  type ComponentContext,
+} from "@a2ui/web_core/v0_9";
 import {
   defineComponent,
   defineProps,
   type ComponentDataAcceptance,
   type SiteComponentDefinition,
 } from "@renderyes/site-sdk";
-import type { ComponentDefinition, JsonValue } from "@renderyes/core";
+import type { ActionDefinition, ComponentDefinition, JsonValue } from "@renderyes/core";
 import { createElement, type FC } from "react";
 import { z } from "zod";
+import { ActionDispatchContext } from "./actions.js";
 
 /**
  * Registers one of the host's own React components.
@@ -153,6 +158,15 @@ export interface DefineHostComponentInput<Props extends Record<string, JsonValue
   dataSlots?: Readonly<Record<string, HostDataSlot>>;
   /** Accessibility metadata forwarded to the renderer. */
   accessibility?: { label: string; description?: string };
+  /**
+   * What a visitor can do from this component, by name: `confirm`, `approve`,
+   * `checkAgain`. The component raises one through `useViewAction()`; the
+   * host receives it through `onAction` on the provider or the surface. The
+   * planner never sets or calls one — composition stays read-only, and what a
+   * press does is the host's to decide and to run. A name raised but not
+   * declared here is dropped with a console warning.
+   */
+  actions?: Readonly<Record<string, ActionDefinition>>;
   /** The host's real React component. Receives resolved props. */
   component: FC<any>;
 }
@@ -278,13 +292,15 @@ export function defineHostComponent<Props extends Record<string, JsonValue>>(
           ) as NonNullable<Parameters<typeof defineComponent>[0]["dataSlots"]>,
         }
       : {}),
+    ...(input.actions ? { actions: { ...input.actions } } : {}),
+  });
+  const declaredActions: Readonly<Record<string, ActionDefinition>> = Object.freeze({
+    ...(input.actions ?? {}),
   });
 
   const declaredReads = Object.entries(input.dataSlots ?? {}).flatMap(
     ([slotName, slot]) =>
-      slot.reads && slot.reads.length > 0
-        ? [[slotName, slot.reads] as const]
-        : [],
+      slot.reads && slot.reads.length > 0 ? [[slotName, slot.reads] as const] : [],
   );
 
   // `createComponentImplementation` calls its render component as
@@ -300,9 +316,11 @@ export function defineHostComponent<Props extends Record<string, JsonValue>>(
   // adapter is what keeps the flat-props contract real host components are
   // written against, by doing that unwrapping once, here, instead of asking
   // every host component to know about A2UI's calling convention.
-  const Adapter: FC<{ props: Props; buildChild: unknown; context: unknown }> = ({
-    props: resolvedProps,
-  }) => {
+  const Adapter: FC<{
+    props: Props;
+    buildChild: unknown;
+    context: Pick<ComponentContext, "dispatchAction" | "componentModel">;
+  }> = ({ props: resolvedProps, context }) => {
     // Data-bind time is the only moment both sides of the field-level
     // agreement are visible: what the view declared it reads, and what the
     // plan actually projected into the slot.
@@ -314,7 +332,23 @@ export function defineHostComponent<Props extends Record<string, JsonValue>>(
         (resolvedProps as Record<string, unknown>)[slotName],
       );
     }
-    return createElement(input.component, resolvedProps);
+    // The dispatch is this instance's: A2UI's component context knows which
+    // node the press came from, and the surface it is in provides its own
+    // id. Provided whether or not the component declares actions, so
+    // `useViewAction` can tell "undeclared name" from "not a registered
+    // component".
+    return createElement(
+      ActionDispatchContext.Provider,
+      {
+        value: {
+          componentId: input.id,
+          nodeId: context.componentModel.id,
+          declared: declaredActions,
+          dispatch: (payload) => context.dispatchAction(payload),
+        },
+      },
+      createElement(input.component, resolvedProps),
+    );
   };
 
   return {

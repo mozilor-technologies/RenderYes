@@ -5,8 +5,14 @@ import {
   type CapabilityCatalog,
   type PlannerManifest,
 } from "@renderyes/capability-catalog";
-import type { CapabilityRuntime } from "@renderyes/capability-catalog/server";
-import type { OpenApiOperationBinding } from "@renderyes/capability-catalog/openapi";
+import type {
+  ActionRuntime,
+  CapabilityRuntime,
+} from "@renderyes/capability-catalog/server";
+import type {
+  OpenApiActionBinding,
+  OpenApiOperationBinding,
+} from "@renderyes/capability-catalog/openapi";
 import {
   createGraphQlCapabilityRuntime,
   type ExecuteApprovedGraphQlRequestOptions,
@@ -14,7 +20,11 @@ import {
   type GraphQlSchemaInput,
   type GraphQlTransport,
 } from "@renderyes/capability-catalog/graphql";
-import { createOpenApiRuntime } from "./openapi-adapter.js";
+import {
+  createOpenApiActionRuntime,
+  createOpenApiRuntime,
+  type OpenApiHeaderContext,
+} from "./openapi-adapter.js";
 
 /**
  * The missing link between host approval and the planner.
@@ -43,6 +53,12 @@ export interface RegisteredCatalog {
   /** Identifies the deterministic adapter used to execute this publication. */
   bindingKind: "openapi" | "graphql";
   runtimes: ReadonlyMap<string, CapabilityRuntime>;
+  /**
+   * One per declared action that a supplied runtime matched by id. An action
+   * the catalog declares with no runtime here is reported at publish and
+   * refused at execution — never stubbed.
+   */
+  actionRuntimes: ReadonlyMap<string, ActionRuntime>;
   publishedAt: string;
 }
 
@@ -53,7 +69,9 @@ export interface OpenApiRuntimeConfig {
    * Resolves server-only auth headers per attempt. This is where a host
    * injects its own token; it never comes from planner input.
    */
-  headers?: () => Promise<Record<string, string>> | Record<string, string>;
+  headers?: (
+    context: OpenApiHeaderContext,
+  ) => Promise<Record<string, string>> | Record<string, string>;
   /**
    * Re-checks the resolved URL against the host's upstream allowlist on every
    * request. See `OpenApiRuntimeOptions.assertAllowedUpstream` — without it,
@@ -77,6 +95,13 @@ export interface GraphQlRuntimeConfig {
 interface PublishCatalogBase {
   /** Unvalidated input — typically parsed straight from the review UI's export. */
   catalog: unknown;
+  /**
+   * Runtimes for the catalog's declared `actions`, matched by `actionId`.
+   * Code, not a binding: a write is the host's own function, registered with
+   * `defineAction`. Runtimes naming an action the catalog does not declare are
+   * ignored, so one list can serve several catalogs.
+   */
+  actionRuntimes?: ReadonlyMap<string, ActionRuntime> | readonly ActionRuntime[];
   now?: () => Date;
 }
 
@@ -84,6 +109,14 @@ export interface PublishOpenApiCatalogInput extends PublishCatalogBase {
   /** Omitted for backward compatibility with the original OpenAPI-only API. */
   bindingKind?: "openapi";
   bindings: Readonly<Record<string, OpenApiOperationBinding>>;
+  /**
+   * Bindings for actions compiled from the same OpenAPI review. Each becomes
+   * an action runtime that calls the approved operation with the same base
+   * URL, credential and allowlist as the reads. A runtime supplied in
+   * `actionRuntimes` for the same id wins: code the host wrote outranks a
+   * binding, so a host can replace one bound action without unbinding it.
+   */
+  actionBindings?: Readonly<Record<string, OpenApiActionBinding>>;
   runtime?: OpenApiRuntimeConfig;
 }
 
@@ -220,6 +253,83 @@ export function createGraphQlRuntimesFromBindings(
   return { runtimes, unbound };
 }
 
+/**
+ * Keeps only the runtimes the catalog declares an action for, filed under the
+ * declared id. A runtime whose `actionId` disagrees with its map key is a
+ * host-config typo caught here, as a binding's is for reads.
+ */
+/**
+ * Runtimes for every declared action that has an OpenAPI binding, with any
+ * host-supplied runtime for the same id taking precedence. Filed as an array
+ * so `bindActionRuntimes` applies its usual id check.
+ */
+function withBoundActionRuntimes(
+  catalog: CapabilityCatalog,
+  actionBindings: Readonly<Record<string, OpenApiActionBinding>>,
+  config: OpenApiRuntimeConfig,
+  supplied: ReadonlyMap<string, ActionRuntime> | readonly ActionRuntime[] | undefined,
+): readonly ActionRuntime[] {
+  const suppliedList: ActionRuntime[] = Array.isArray(supplied)
+    ? [...(supplied as readonly ActionRuntime[])]
+    : supplied
+      ? [...(supplied as ReadonlyMap<string, ActionRuntime>).values()]
+      : [];
+  const suppliedIds = new Set(suppliedList.map((runtime) => runtime.actionId));
+  const bound: ActionRuntime[] = [];
+  for (const action of catalog.actions ?? []) {
+    if (suppliedIds.has(action.id)) continue;
+    const binding = actionBindings[action.id];
+    if (!binding) continue;
+    if (binding.actionId !== action.id) {
+      throw new Error(
+        `Action binding filed under "${action.id}" declares actionId "${binding.actionId}"`,
+      );
+    }
+    const sourceId = action.sourceIds[0];
+    if (!sourceId) continue;
+    bound.push(
+      createOpenApiActionRuntime({
+        binding,
+        sourceId,
+        ...(config.baseUrl ? { baseUrl: config.baseUrl } : {}),
+        ...(config.headers ? { headers: config.headers } : {}),
+        ...(config.assertAllowedUpstream
+          ? { assertAllowedUpstream: config.assertAllowedUpstream }
+          : {}),
+        ...(config.fetchImpl ? { fetchImpl: config.fetchImpl } : {}),
+      }),
+    );
+  }
+  return [...suppliedList, ...bound];
+}
+
+export function bindActionRuntimes(
+  catalog: CapabilityCatalog,
+  supplied: ReadonlyMap<string, ActionRuntime> | readonly ActionRuntime[] | undefined,
+): Map<string, ActionRuntime> {
+  const available = new Map<string, ActionRuntime>();
+  if (Array.isArray(supplied)) {
+    for (const runtime of supplied as readonly ActionRuntime[])
+      available.set(runtime.actionId, runtime);
+  } else if (supplied) {
+    for (const [key, runtime] of supplied as ReadonlyMap<string, ActionRuntime>) {
+      if (runtime.actionId !== key) {
+        throw new Error(
+          `Action runtime filed under "${key}" declares actionId "${runtime.actionId}". ` +
+            "A runtime must be filed under the id it names, or it is unreachable.",
+        );
+      }
+      available.set(key, runtime);
+    }
+  }
+  const bound = new Map<string, ActionRuntime>();
+  for (const action of catalog.actions ?? []) {
+    const runtime = available.get(action.id);
+    if (runtime) bound.set(action.id, runtime);
+  }
+  return bound;
+}
+
 export function createCapabilityCatalogStore(): CapabilityCatalogStore {
   const byId = new Map<string, RegisteredCatalog>();
 
@@ -245,6 +355,17 @@ export function createCapabilityCatalogStore(): CapabilityCatalogStore {
         input.bindingKind === "graphql"
           ? createGraphQlRuntimesFromBindings(catalog, input.bindings, input.runtime)
           : createRuntimesFromBindings(catalog, input.bindings, input.runtime ?? {});
+      const actionRuntimes = bindActionRuntimes(
+        catalog,
+        input.bindingKind === "graphql" || !input.actionBindings
+          ? input.actionRuntimes
+          : withBoundActionRuntimes(
+              catalog,
+              input.actionBindings,
+              input.runtime ?? {},
+              input.actionRuntimes,
+            ),
+      );
 
       const registered: RegisteredCatalog = {
         catalogId: catalog.id,
@@ -255,6 +376,7 @@ export function createCapabilityCatalogStore(): CapabilityCatalogStore {
         bindings: { ...input.bindings },
         bindingKind,
         runtimes,
+        actionRuntimes,
         publishedAt: (input.now ?? (() => new Date()))().toISOString(),
       };
 

@@ -1,17 +1,30 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import {
+  authorizeAction,
   createCapabilityCatalogStore,
   createDataPlanningContract,
+  executeAction,
   executeDataRequest,
   executePlanData,
   executePlanDataRequests,
   describeUnderstoodInputs,
   validateDataRequestQuery,
+  type ActionAuditEvent,
   type ExecutionResult,
   type GraphQlRuntimeConfig,
   type OpenApiRuntimeConfig,
   type TrustedExecutionHost,
 } from "@renderyes/data-runtime";
+import type { ActionRuntime } from "@renderyes/capability-catalog/server";
+import {
+  canonicalActionInput,
+  createMemoryActionConfirmationStore,
+  DEFAULT_CONFIRMATION_TTL_MS,
+  visitorActionReason,
+  type ActionConfirmationStore,
+  type ActionResult,
+  type RunActionInput,
+} from "./actions.js";
 import {
   MemoryOperationClassificationCache,
   ReviewExportEnvelopeSchema,
@@ -20,6 +33,7 @@ import {
   classifyOperationEffects,
   createPlannerManifest,
   describeContractCost,
+  findAction,
   isListResultShape,
   judgeContractCost,
   proposeApprovedFields,
@@ -147,6 +161,15 @@ import {
 } from "./observability.js";
 
 export { createMemoryViewStore, type SavedView, type ViewStore } from "./views.js";
+export {
+  createMemoryActionConfirmationStore,
+  DEFAULT_CONFIRMATION_TTL_MS,
+  type ActionConfirmationRecord,
+  type ActionConfirmationStore,
+  type ActionRequestOrigin,
+  type ActionResult,
+  type RunActionInput,
+} from "./actions.js";
 
 /**
  * The deterministic reader behind `promptExtraction`, for a host that wants
@@ -294,6 +317,48 @@ export interface GraphQlHostRequestContext<Session> {
   destinationOrigin: string;
 }
 
+/**
+ * What an OpenAPI header resolver is told. The REST counterpart of
+ * `GraphQlHostRequestContext`, with the executor's resolved `identity` added
+ * because a REST host usually scopes by a session value rather than by
+ * re-reading the session.
+ */
+export interface OpenApiHostRequestContext<Session> {
+  /** The opaque request originally passed to plan/compose/act. */
+  request: unknown;
+  /** The host-verified session returned by resolveSession. */
+  session: Session;
+  catalogId: string;
+  /** Set for a read. */
+  capabilityId?: string;
+  /** Set for an action. */
+  actionId?: string;
+  sourceId: string;
+  /** The declared session keys, resolved from the session by the executor. */
+  identity: Readonly<Record<string, unknown>>;
+  method: string;
+  /** Where this request is about to be sent, already checked against `allowedUpstreamOrigins`. */
+  endpoint: string;
+  destinationOrigin: string;
+}
+
+export interface OpenApiHostAdapter<Session> {
+  /**
+   * Resolve upstream headers per request from trusted session state.
+   *
+   * Without this, every OpenAPI call carries the one credential the publish
+   * named, and the visitor's identity never reaches the upstream — so an API's
+   * own per-user rules cannot apply. With it, the host decides per request:
+   * forward the visitor's token, add a user header, or return the service
+   * credential. Merged over the published `credentialId` headers, so a key the
+   * host returns wins. RenderYes never signs a visitor in; it only carries the
+   * host's answer to the upstream call.
+   */
+  resolveHeaders?: (
+    context: OpenApiHostRequestContext<Session>,
+  ) => Record<string, string> | Promise<Record<string, string>>;
+}
+
 export interface GraphQlHostAdapter<Session> {
   /**
    * Resolve upstream credentials from trusted request/session state. This is
@@ -320,6 +385,8 @@ export interface ViewServerConfig<Session> {
   resolveSession: (request: unknown) => Session | Promise<Session>;
   /** Required only when the host publishes GraphQL catalogs. */
   graphql?: GraphQlHostAdapter<Session>;
+  /** Optional per-request upstream headers for OpenAPI catalogs. */
+  openapi?: OpenApiHostAdapter<Session>;
   /**
    * Optional server-side semantic classifier used during onboarding review.
    * The classifier proposes business effects; it never approves an operation.
@@ -582,6 +649,26 @@ export interface ViewServerConfig<Session> {
    * cannot happen inside `createViewServer`.
    */
   catalogStore?: CatalogStore;
+  /**
+   * The code behind the actions a published catalog declares, matched by
+   * `actionId` — from `defineAction` / `compileActions` in
+   * `@renderyes/capability-catalog/server`.
+   *
+   * In config rather than in the publish body because a runtime is a function:
+   * it cannot cross HTTP, be hashed, or be replayed from a `catalogStore`. The
+   * descriptor — what the action is, what it takes, who may run it, whether it
+   * needs a confirmation — travels in the catalog and is validated and hashed
+   * like a read's. A declared action with no runtime here is reported by the
+   * publish summary and refused at execution; nothing is stubbed.
+   */
+  actionRuntimes?: readonly ActionRuntime[] | ReadonlyMap<string, ActionRuntime>;
+  /**
+   * Where a confirming action's pending confirmation waits between the press
+   * and the confirm. Defaults to process memory, which is wrong for a host
+   * running more than one replica: a confirm that reaches another process is
+   * told it expired and asked to press again.
+   */
+  actionConfirmations?: ActionConfirmationStore;
 }
 
 export interface PlanCache {
@@ -985,6 +1072,9 @@ export interface CatalogPublicationSummary {
   capabilityCount: number;
   executableCapabilityCount: number;
   unboundCapabilities: string[];
+  /** Declared actions, and those with no runtime in `ViewServerConfig.actionRuntimes`. */
+  actionCount: number;
+  unboundActions: string[];
   dataTypes: string[];
   /**
    * Whether a UI catalog is registered for this catalog id yet, and which of
@@ -1429,6 +1519,23 @@ export class VisitorIdentityRequiredError extends Error {
 }
 
 /**
+ * Thrown when a confirming action runs on a host that has not declared how to
+ * identify a visitor. Same `kind` as the plan-lifecycle error, because the
+ * remedy is the same option.
+ */
+export class ActionOwnerRequiredError extends Error {
+  readonly kind = "visitor-identity-required";
+  constructor(readonly actionId: string) {
+    super(
+      `ViewServerConfig.resolveViewOwner is required to run action "${actionId}", whose policy ` +
+        "asks the visitor to confirm. A confirmation is bound to the visitor who was asked, and " +
+        "without an owner key there is nobody to bind it to.",
+    );
+    this.name = "ActionOwnerRequiredError";
+  }
+}
+
+/**
  * Thrown when planning is attempted with no plan provider configured.
  *
  * A refusal at compose time rather than a throw at construction: a host
@@ -1776,6 +1883,25 @@ export interface ViewServer<Session> {
     operations: readonly RefineOperation[];
     request: unknown;
   }): Promise<ComposeResult>;
+  /**
+   * Runs one of the published catalog's declared actions from a visitor's
+   * press on a rendered component, or asks for confirmation first.
+   *
+   * The press must say which registered component raised it and under which
+   * declared name, and the published UI catalog must say that pair runs this
+   * action — so an action is reachable only from a component the host wired
+   * to it, never from a bare request that knows an id. Then the executor's
+   * gates: session, permissions, identity from the session, input against the
+   * declared schema, the host's veto. A `confirm` action is answered with a
+   * single-use token the first time and run only when the second request
+   * carries it, bound to the same visitor and the same input. Every run is
+   * audited through `host.auditAction`, which must be wired for any of this to
+   * happen at all.
+   *
+   * Never called by a plan or a model: the planner's contract has no place for
+   * an action, and nothing here reads a prompt.
+   */
+  runAction(input: RunActionInput): Promise<ActionResult>;
 }
 
 /**
@@ -1975,11 +2101,14 @@ const VIEW_SERVER_CONFIG_KEYS: ReadonlySet<string> = new Set([
   "contractTokenBudget",
   "contractTokenCeiling",
   "upstreamCredentials",
+  "openapi",
   "allowedUpstreamOrigins",
   "viewStore",
   "resolveViewOwner",
   "formatVisitorError",
   "catalogStore",
+  "actionRuntimes",
+  "actionConfirmations",
 ]);
 
 /** Options that belong on a `compose()` call, named so the error can say so. */
@@ -2767,6 +2896,9 @@ export function createViewServer<Session>(
     const unbound = registered.catalog.capabilities
       .map((capability) => capability.id)
       .filter((id) => !registered.runtimes.has(id));
+    const unboundActions = (registered.catalog.actions ?? [])
+      .map((action) => action.id)
+      .filter((id) => !registered.actionRuntimes.has(id));
 
     // No bindings, endpoint, schema, credentials, or planner-unsafe detail is
     // returned because this response may go to the onboarding browser.
@@ -2780,6 +2912,8 @@ export function createViewServer<Session>(
       capabilityCount: registered.catalog.capabilities.length,
       executableCapabilityCount: registered.runtimes.size,
       unboundCapabilities: unbound,
+      actionCount: registered.catalog.actions?.length ?? 0,
+      unboundActions,
       dataTypes: registered.catalog.dataTypes.map((dataType) => dataType.id),
       ...publishInsights(registered),
     };
@@ -3047,6 +3181,7 @@ export function createViewServer<Session>(
         catalog: payload.catalog,
         bindings: graphBindings,
         runtime,
+        ...(config.actionRuntimes ? { actionRuntimes: config.actionRuntimes } : {}),
       });
       return publicationSummary(registered);
     }
@@ -3061,6 +3196,14 @@ export function createViewServer<Session>(
     // The bindings carry destinations of their own that outrank `baseUrl`, so
     // they pass the same gate — see `assertAllowedBindings`.
     assertAllowedBindings(bindings as Record<string, unknown>);
+    // Actions compiled from the same review arrive as their own bindings and
+    // pass the same gate: a write's destination is no more the caller's to
+    // choose than a read's.
+    const actionBindings =
+      payload.actionBindings === undefined
+        ? undefined
+        : assertRecord(payload.actionBindings, "actionBindings");
+    if (actionBindings) assertAllowedBindings(actionBindings);
     const runtime: OpenApiRuntimeConfig = {
       ...(payload.baseUrl === undefined
         ? {}
@@ -3074,16 +3217,41 @@ export function createViewServer<Session>(
       },
     };
     const credentialHeaders = resolveUpstreamCredential(payload.credentialId);
-    if (credentialHeaders) {
+    const resolveHostHeaders = config.openapi?.resolveHeaders;
+    const catalogId = assertRecord(payload.catalog, "catalog").id as string;
+    if (credentialHeaders || resolveHostHeaders) {
       // Wrapped so the credential can be withheld for one probe request without
       // republishing the catalog. Withheld here rather than by asking the host's
       // resolver to withhold it: the whole point of the measurement is that a
       // host's beliefs about their own credential may be wrong, so a resolver
       // that honours the flag correctly is exactly what cannot be assumed. The
       // GraphQL transport withholds at the same seam.
-      runtime.headers = () => {
-        if (executionContext.getStore()?.withoutUpstreamCredential) return {};
-        return credentialHeaders();
+      runtime.headers = async (headerContext) => {
+        const active = executionContext.getStore();
+        if (active?.withoutUpstreamCredential) return {};
+        const fromCredential = credentialHeaders ? credentialHeaders() : {};
+        if (!resolveHostHeaders) return fromCredential;
+        if (!active) {
+          throw new Error("OpenAPI header resolution requires a trusted request context");
+        }
+        // The host's answer is merged over the published credential, so a
+        // visitor-scoped token replaces the service key rather than sitting
+        // beside it.
+        const fromHost = await resolveHostHeaders({
+          request: active.request,
+          session: active.session,
+          catalogId,
+          ...(headerContext.capabilityId !== undefined
+            ? { capabilityId: headerContext.capabilityId }
+            : {}),
+          ...(headerContext.actionId !== undefined ? { actionId: headerContext.actionId } : {}),
+          sourceId: headerContext.sourceId,
+          identity: headerContext.identity,
+          method: headerContext.method,
+          endpoint: headerContext.url,
+          destinationOrigin: new URL(headerContext.url).origin,
+        });
+        return { ...fromCredential, ...fromHost };
       };
     }
 
@@ -3091,7 +3259,9 @@ export function createViewServer<Session>(
       bindingKind: "openapi",
       catalog: payload.catalog as never,
       bindings: bindings as never,
+      ...(actionBindings ? { actionBindings: actionBindings as never } : {}),
       runtime,
+      ...(config.actionRuntimes ? { actionRuntimes: config.actionRuntimes } : {}),
     });
     return publicationSummary(registered);
   }
@@ -5039,7 +5209,208 @@ export function createViewServer<Session>(
     };
   }
 
+  const confirmations =
+    config.actionConfirmations ?? createMemoryActionConfirmationStore();
+
+  /**
+   * A refusal made before the executor is reached still gets an audit line:
+   * a press from a component that was never wired to the action is exactly
+   * the kind of request an owner wants to see in the log.
+   */
+  async function auditActionRefusal(
+    actionId: string,
+    code: string,
+    message: string,
+    origin: RunActionInput["origin"],
+  ): Promise<void> {
+    if (!config.host.auditAction) return;
+    const event: ActionAuditEvent = {
+      actionId,
+      outcome: "refused",
+      failureCode: code,
+      failureMessage: message,
+      confirmed: false,
+      origin: {
+        componentId: origin.componentId,
+        ...(origin.surfaceId ? { surfaceId: origin.surfaceId } : {}),
+        ...(origin.sourceComponentId
+          ? { sourceComponentId: origin.sourceComponentId }
+          : {}),
+      },
+      durationMs: 0,
+      at: new Date().toISOString(),
+    };
+    try {
+      await config.host.auditAction(event);
+    } catch (cause) {
+      console.error(
+        `[renderyes] auditAction threw while recording a refusal: ${String(cause)}`,
+      );
+    }
+  }
+
+  async function runAction(payload: RunActionInput): Promise<ActionResult> {
+    const { catalogId, actionId, origin } = payload;
+    const refused = (code: string): ActionResult => ({
+      ok: false,
+      kind: "refused",
+      catalogId,
+      actionId,
+      code,
+      reason: visitorActionReason(code),
+    });
+
+    const registered = store.get(catalogId);
+    if (!registered) {
+      throw catalogUnavailableError(catalogId, "capability");
+    }
+    const session = await config.resolveSession(payload.request);
+
+    // The origin gate. A press carries the registered component and the
+    // declared name it raised; the published UI catalog is the only source of
+    // truth for whether that pair runs this action. Checked before the
+    // executor so an unwired component is refused as such, and checked
+    // against what was published rather than what the request claims about
+    // itself.
+    const registeredSite = uiStore.get(catalogId);
+    if (!registeredSite) {
+      throw catalogUnavailableError(catalogId, "UI");
+    }
+    const component = registeredSite.site.getComponent(origin.componentId);
+    const declared = component?.actions?.[origin.actionName];
+    if (!component || !declared || declared.runs !== actionId) {
+      await auditActionRefusal(
+        actionId,
+        "ACTION_NOT_DECLARED",
+        `Component "${origin.componentId}" ${
+          component
+            ? `does not declare action "${origin.actionName}" as running`
+            : "is not registered in"
+        } ${component ? `"${actionId}"` : `the UI catalog for "${catalogId}"`}.`,
+        origin,
+      );
+      return refused("ACTION_NOT_DECLARED");
+    }
+
+    const action = findAction(registered.catalog, actionId);
+    const executorInput = {
+      catalog: registered.catalog,
+      actionRuntimes: registered.actionRuntimes,
+      actionId,
+      input: payload.input,
+      session,
+      host: config.host,
+      origin: {
+        componentId: origin.componentId,
+        ...(origin.surfaceId ? { surfaceId: origin.surfaceId } : {}),
+        ...(origin.sourceComponentId
+          ? { sourceComponentId: origin.sourceComponentId }
+          : {}),
+      },
+    };
+
+    const finish = (outcome: Awaited<ReturnType<typeof executeAction>>): ActionResult =>
+      outcome.ok
+        ? {
+            ok: true,
+            status: "done",
+            catalogId,
+            actionId,
+            data: outcome.data,
+            completedAt: outcome.completedAt,
+            sourceIds: outcome.sourceIds,
+          }
+        : refused(outcome.error.code);
+
+    if (!action?.policy.confirm) {
+      // An unknown action reaches the executor so its refusal is audited there
+      // with every other gate's.
+      return finish(
+        await executionContext.run({ request: payload.request, session }, () =>
+          executeAction({ ...executorInput, confirmed: false }),
+        ),
+      );
+    }
+
+    // A confirmation is bound to a visitor, so it needs one. The same rule as
+    // every plan-addressed call: without an owner key there is nothing to
+    // check a token against, and a token anyone could present confirms
+    // nothing.
+    if (!config.resolveViewOwner) {
+      throw new ActionOwnerRequiredError(actionId);
+    }
+    const ownerKey = config.resolveViewOwner(session);
+    const inputJson = canonicalActionInput(payload.input);
+
+    if (payload.confirmationToken === undefined) {
+      const authorized = await executionContext.run(
+        { request: payload.request, session },
+        () => authorizeAction(executorInput),
+      );
+      if (!authorized.ok) {
+        await auditActionRefusal(
+          actionId,
+          authorized.error.code,
+          authorized.error.message,
+          origin,
+        );
+        return refused(authorized.error.code);
+      }
+      const expiresAt = Date.now() + DEFAULT_CONFIRMATION_TTL_MS;
+      const token = await confirmations.issue({
+        catalogId,
+        actionId,
+        inputJson,
+        ownerKey,
+        expiresAt,
+      });
+      return {
+        ok: true,
+        status: "confirmation-required",
+        catalogId,
+        actionId,
+        confirmation: {
+          token,
+          expiresAt: new Date(expiresAt).toISOString(),
+          purpose: action.purpose,
+          input: payload.input,
+        },
+      };
+    }
+
+    // Spent on read, whatever follows. Every field is compared: a token is for
+    // one visitor confirming one action over one input, and a mismatch on any
+    // of them is not a confirmation of what is being asked now.
+    const held = await confirmations.take(payload.confirmationToken);
+    if (
+      !held ||
+      held.catalogId !== catalogId ||
+      held.actionId !== actionId ||
+      held.ownerKey !== ownerKey ||
+      held.inputJson !== inputJson ||
+      held.expiresAt <= Date.now()
+    ) {
+      await auditActionRefusal(
+        actionId,
+        "CONFIRMATION_INVALID",
+        held
+          ? "The confirmation token does not match this request."
+          : "Unknown or already used confirmation token.",
+        origin,
+      );
+      return refused("CONFIRMATION_INVALID");
+    }
+    // Inside the request context, like a read: the OpenAPI header hook reads
+    // the session from there.
+    return finish(
+      await executionContext.run({ request: payload.request, session }, () =>
+        executeAction({ ...executorInput, confirmed: true }),
+      ),
+    );
+  }
+
   return {
+    runAction,
     classifyOperations,
     suggestSemanticTypes,
     proposeFieldSelection,

@@ -190,6 +190,58 @@ export const CapabilityDescriptorSchema = z
   .strict();
 export type CapabilityDescriptor = z.infer<typeof CapabilityDescriptorSchema>;
 
+export const ActionPolicySchema = z
+  .object({
+    authentication: z.enum(["public", "session"]),
+    /** Server-enforced permissions. Never reaches a browser or a model. */
+    requiredPermissions: z.array(z.string().min(1)).optional(),
+    /**
+     * Whether the visitor must confirm before this runs. A confirming action
+     * is executed only on a second request carrying the single-use token the
+     * first one issued, so nothing runs on a press alone.
+     */
+    confirm: z.boolean(),
+    timeoutMs: z.number().int().positive().optional(),
+  })
+  .strict();
+export type ActionPolicy = z.infer<typeof ActionPolicySchema>;
+
+/**
+ * A state-changing operation the host registers beside its reads.
+ *
+ * Deliberately not a `CapabilityDescriptor` with a different `kind`: a
+ * capability is something the planner may select, and nothing in this
+ * catalog's planner projection ever lists an action. The only way one runs is
+ * a visitor's press on a rendered component whose published registration
+ * declares it, carried to the server as itself — never as text a model wrote.
+ *
+ * The same trust rules as a read apply on top: `requiredSessionKeys` are
+ * resolved from the session and never from the request, `policy` is enforced
+ * server-side, and the input is validated against `inputSchema` before the
+ * host's code sees it. Every execution is audited; there is no flag to turn
+ * that off, because an unaudited write is the one thing this descriptor
+ * exists to make impossible.
+ */
+export const ActionDescriptorSchema = z
+  .object({
+    id: z.string().min(1),
+    version: z.string().min(1),
+    /** What this action does, for the owner reading the catalog and for the confirmation shown to the visitor. */
+    purpose: z.string().min(1),
+    kind: z.literal("action"),
+    /** What the pressing component may send. Validated before the host's code runs. */
+    inputSchema: JsonSchemaSchema,
+    /** What the host's code returns on success. Validated before it reaches a browser. */
+    outputSchema: JsonSchemaSchema,
+    /** Resolved exclusively from trusted session context; kept out of every browser-facing shape. */
+    requiredSessionKeys: z.array(z.string().min(1)),
+    /** The system(s) this action changes. Named so the audit line can say where. */
+    sourceIds: z.array(z.string().min(1)).min(1),
+    policy: ActionPolicySchema,
+  })
+  .strict();
+export type ActionDescriptor = z.infer<typeof ActionDescriptorSchema>;
+
 export const RelationshipDescriptorSchema = z
   .object({
     id: z.string().min(1),
@@ -241,6 +293,12 @@ export const CapabilityCatalogSchema = z
     sources: z.array(SourceDescriptorSchema),
     capabilities: z.array(CapabilityDescriptorSchema),
     relationships: z.array(RelationshipDescriptorSchema),
+    /**
+     * Optional, and absent on every catalog published before actions existed,
+     * so a stored publish keeps replaying. A catalog with none is read-only,
+     * which is still the default integration.
+     */
+    actions: z.array(ActionDescriptorSchema).optional(),
   })
   .strict();
 export type CapabilityCatalog = z.infer<typeof CapabilityCatalogSchema>;
@@ -399,3 +457,23 @@ export type CapabilityExecutionResult<Data> =
 
 /** @deprecated Use CapabilityExecutionResult. Kept as a migration alias for early consumers. */
 export type CapabilityResult<Data> = CapabilityExecutionResult<Data>;
+
+/**
+ * What a host's action code returns. No provenance block: the result of a
+ * write is not a fact about the world to be cited, it is what the host chose
+ * to say about what it just did. The executor stamps when it happened and
+ * which declared source it changed.
+ */
+export const ActionSuccessResultSchema = z
+  .object({
+    ok: z.literal(true),
+    data: z.unknown(),
+  })
+  .strict();
+
+export interface ActionSuccessResult<Data> {
+  ok: true;
+  data: Data;
+}
+
+export type ActionExecutionResult<Data> = ActionSuccessResult<Data> | CapabilityFailureResult;

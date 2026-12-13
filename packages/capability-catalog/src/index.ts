@@ -1,4 +1,7 @@
 export {
+  ActionDescriptorSchema,
+  ActionPolicySchema,
+  ActionSuccessResultSchema,
   CATALOG_ID_PATTERN,
   CapabilityCatalogSchema,
   CapabilityDescriptorSchema,
@@ -15,6 +18,10 @@ export {
   SourceReferenceSchema,
 } from "./schema.js";
 export type {
+  ActionDescriptor,
+  ActionExecutionResult,
+  ActionPolicy,
+  ActionSuccessResult,
   CapabilityCatalog,
   CapabilityDescriptor,
   CapabilityExecutionError,
@@ -38,6 +45,7 @@ export type {
 export {
   assertCapabilityCatalog,
   createPlannerManifest,
+  findAction,
   findCapability,
   hashCapabilityCatalog,
   isListResultShape,
@@ -137,8 +145,11 @@ export type {
  * the interface and concluding the package cannot do custom backends.
  */
 export type {
+  ActionExecutionContext,
+  ActionRuntime,
   CapabilityExecutionContext,
   CapabilityRuntime,
+  ManualActionRegistration,
   ManualCapabilityRegistration,
   ManualDataTypeRegistration,
 } from "./manual.js";

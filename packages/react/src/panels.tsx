@@ -1,6 +1,7 @@
 import { DeferredChild, basicCatalog } from "@a2ui/react/v0_9";
 import { MessageProcessor, type A2uiMessage } from "@a2ui/web_core/v0_9";
 import { useMemo, useRef, useState, type CSSProperties, type PointerEvent } from "react";
+import { SurfaceActionContext, useActionListener } from "./actions.js";
 import { RenderBoundary } from "./isolated-view.js";
 import { useView } from "./provider.js";
 import { SurfaceErrorBoundary, ViewSurface } from "./surface.js";
@@ -299,6 +300,7 @@ export function SurfacePanels({
   onRemove,
 }: SurfacePanelsProps) {
   const { catalog, config } = useView();
+  const onViewAction = useActionListener();
   const panels = useMemo(() => topLevelPanelIds(messages), [messages]);
   const root = useMemo(() => findRootRecord(messages), [messages]);
 
@@ -317,7 +319,7 @@ export function SurfacePanels({
   const { surface, processError } = useMemo(() => {
     if (!takeOver || messages.length === 0) return { surface: null, processError: null };
     try {
-      const processor = new MessageProcessor([catalog]);
+      const processor = new MessageProcessor([catalog], onViewAction);
       processor.processMessages([...messages]);
       const surfaces = Array.from(processor.model.surfacesMap.values());
       return { surface: surfaces[0] ?? null, processError: null };
@@ -328,7 +330,7 @@ export function SurfacePanels({
           cause instanceof Error ? cause.message : "Could not read the composed result.",
       };
     }
-  }, [takeOver, catalog, messages]);
+  }, [takeOver, catalog, messages, onViewAction]);
 
   // The previous path's per-panel message sets, keyed by nodeId so a reorder
   // of the wrappers never rebuilds a panel's messages reference.
@@ -467,71 +469,77 @@ export function SurfacePanels({
   return (
     <RenderBoundary mode={renderMode} styles={config.styles}>
       <SurfaceErrorBoundary>
-        <div className="renderyes-panels" style={containerStyle(root)}>
-          <div aria-live="polite" style={VISUALLY_HIDDEN_STYLE}>
-            {announcement}
-          </div>
-          {panels.map((nodeId, index) => (
-            <div
-              key={nodeId}
-              ref={(element) => {
-                if (element) panelRefs.current.set(nodeId, element);
-                else panelRefs.current.delete(nodeId);
-              }}
-              className="renderyes-panel"
-            >
-              {drag && drag.dropIndex === index ? (
-                <div
-                  className="renderyes-dropline"
-                  // Data-driven: which edge the line sits on depends on the
-                  // drop index, which no stylesheet can know.
-                  style={{ top: -7 }}
-                />
-              ) : null}
-              {drag && index === panels.length - 1 && drag.dropIndex === panels.length ? (
-                <div className="renderyes-dropline" style={{ bottom: -7 }} />
-              ) : null}
-              {showControls && (grips || pinnable || removes) ? (
-                <div className="renderyes-panel-controls">
-                  {grips ? (
-                    <button
-                      className="renderyes-grip"
-                      aria-label={`Move panel ${index + 1} of ${panels.length}`}
-                      title="Drag to move, or press an arrow key"
-                      onKeyDown={(event) => {
-                        if (event.key === "ArrowUp") {
-                          event.preventDefault();
-                          moveTo(index, index - 1);
-                        } else if (event.key === "ArrowDown") {
-                          event.preventDefault();
-                          moveTo(index, index + 1);
-                        }
-                      }}
-                      onPointerDown={(event) => onGripPointerDown(event, index)}
-                      onPointerMove={onGripPointerMove}
-                      onPointerUp={onGripPointerUp}
-                      onPointerCancel={() => setDrag(null)}
-                    >
-                      ⋮⋮
-                    </button>
-                  ) : null}
-                  {pinnable ? (
-                    <button
-                      className="renderyes-pin"
-                      onClick={() => onPin(nodeId)}
-                      aria-label="Pin this panel"
-                      title="Pin this panel"
-                    >
-                      Pin
-                    </button>
-                  ) : null}
-                  {removes ? removeButton(nodeId, index) : null}
-                </div>
-              ) : null}
-              <DeferredChild surface={surface} id={nodeId} basePath="/" />
+        <SurfaceActionContext.Provider
+          value={{ surfaceId: surface.id, listener: onViewAction }}
+        >
+          <div className="renderyes-panels" style={containerStyle(root)}>
+            <div aria-live="polite" style={VISUALLY_HIDDEN_STYLE}>
+              {announcement}
             </div>
-          ))}
-        </div>
+            {panels.map((nodeId, index) => (
+              <div
+                key={nodeId}
+                ref={(element) => {
+                  if (element) panelRefs.current.set(nodeId, element);
+                  else panelRefs.current.delete(nodeId);
+                }}
+                className="renderyes-panel"
+              >
+                {drag && drag.dropIndex === index ? (
+                  <div
+                    className="renderyes-dropline"
+                    // Data-driven: which edge the line sits on depends on the
+                    // drop index, which no stylesheet can know.
+                    style={{ top: -7 }}
+                  />
+                ) : null}
+                {drag &&
+                index === panels.length - 1 &&
+                drag.dropIndex === panels.length ? (
+                  <div className="renderyes-dropline" style={{ bottom: -7 }} />
+                ) : null}
+                {showControls && (grips || pinnable || removes) ? (
+                  <div className="renderyes-panel-controls">
+                    {grips ? (
+                      <button
+                        className="renderyes-grip"
+                        aria-label={`Move panel ${index + 1} of ${panels.length}`}
+                        title="Drag to move, or press an arrow key"
+                        onKeyDown={(event) => {
+                          if (event.key === "ArrowUp") {
+                            event.preventDefault();
+                            moveTo(index, index - 1);
+                          } else if (event.key === "ArrowDown") {
+                            event.preventDefault();
+                            moveTo(index, index + 1);
+                          }
+                        }}
+                        onPointerDown={(event) => onGripPointerDown(event, index)}
+                        onPointerMove={onGripPointerMove}
+                        onPointerUp={onGripPointerUp}
+                        onPointerCancel={() => setDrag(null)}
+                      >
+                        ⋮⋮
+                      </button>
+                    ) : null}
+                    {pinnable ? (
+                      <button
+                        className="renderyes-pin"
+                        onClick={() => onPin(nodeId)}
+                        aria-label="Pin this panel"
+                        title="Pin this panel"
+                      >
+                        Pin
+                      </button>
+                    ) : null}
+                    {removes ? removeButton(nodeId, index) : null}
+                  </div>
+                ) : null}
+                <DeferredChild surface={surface} id={nodeId} basePath="/" />
+              </div>
+            ))}
+          </div>
+        </SurfaceActionContext.Provider>
       </SurfaceErrorBoundary>
     </RenderBoundary>
   );

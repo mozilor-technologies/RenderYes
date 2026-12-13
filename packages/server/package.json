@@ -53,6 +53,7 @@
   },
   "devDependencies": {
     "@types/node": "^22.0.0",
-    "@renderyes/starter-catalog": "workspace:*"
+    "@renderyes/starter-catalog": "workspace:*",
+    "zod": "4.4.3"
   }
 }

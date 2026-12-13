@@ -31,6 +31,12 @@ import type {
 } from "@renderyes/core";
 import { validateQuerySpec } from "@renderyes/core";
 import { applyValidatedQuery, firstOrderingViolation, isRow } from "./query.js";
+import {
+  createExecutionSignal,
+  effectiveTimeout,
+  positiveInteger,
+  raceWithAbort,
+} from "./execution-shared.js";
 import { composeExecutedData, type CompositionResult } from "./compose.js";
 import { joinExecutedData, type JoinResult } from "./join.js";
 export * from "./compose.js";
@@ -38,6 +44,7 @@ export * from "./join.js";
 export * from "./openapi-adapter.js";
 export * from "./registry.js";
 export * from "./understood.js";
+export * from "./actions.js";
 // The planning contract moved to `@renderyes/capability-catalog` (see the
 // note on `createDataPlanningContract` there); re-exported so this package's
 // public surface is unchanged.
@@ -328,6 +335,11 @@ export type ExecutionFailureCode =
    */
   | "CONFIGURATION_ERROR"
   | "INVALID_PARAMS"
+  /** An action's input, straight from a browser, did not match its declared schema. */
+  | "INVALID_INPUT"
+  | "UNKNOWN_ACTION"
+  /** An action whose policy says `confirm` was asked to run without the confirmation. */
+  | "CONFIRMATION_REQUIRED"
   | "RATE_LIMITED"
   | "ABORTED"
   | "TIMEOUT"
@@ -378,6 +390,25 @@ export interface ExecutionAuditEvent {
  * asks for authentication, required permissions, and individual declared
  * session keys; it never forwards the session object to a capability runtime.
  */
+export interface ActionAuditEvent {
+  actionId: string;
+  outcome: "succeeded" | "failed" | "refused";
+  failureCode?: string;
+  /** The runtime's own message, written for an operator. Never shown to a visitor by this package. */
+  failureMessage?: string;
+  /** The validated input, exactly as the host's `execute` received it. Absent when refused before validation. */
+  input?: unknown;
+  /** The declared session keys and the values resolved for them. Absent when refused before resolution. */
+  identity?: Readonly<Record<string, unknown>>;
+  /** Whether the visitor's confirmation was given, for an action whose policy requires one. */
+  confirmed: boolean;
+  /** Which rendered component instance raised it, when the caller knows. */
+  origin?: { surfaceId?: string; sourceComponentId?: string; componentId?: string };
+  durationMs: number;
+  /** ISO 8601, when the execution settled. */
+  at: string;
+}
+
 export interface TrustedExecutionHost<Session> {
   /** Whether this session is signed in at all. Asked before any `session` capability runs. */
   isAuthenticated(session: Session): MaybePromise<boolean>;
@@ -417,6 +448,20 @@ export interface TrustedExecutionHost<Session> {
    * never receives rows or session values.
    */
   audit?(event: ExecutionAuditEvent): MaybePromise<void>;
+  /**
+   * Called once per action execution — refused, failed or succeeded — and
+   * awaited before the result is returned.
+   *
+   * Required for actions to run at all: `executeAction` refuses with
+   * `CONFIGURATION_ERROR` when it is absent. A read can be unaudited and the
+   * worst case is a missing metric; an unaudited write is a change nobody can
+   * account for, and the product rule is that no such change happens here.
+   *
+   * Unlike `audit`, this one carries the validated input and the resolved
+   * identity values. They are exactly the "who did what to which record" an
+   * audit line is for, and they go only to the host's own sink.
+   */
+  auditAction?(event: ActionAuditEvent): MaybePromise<void>;
 }
 
 export interface DataExecutorOptions {
@@ -1063,69 +1108,6 @@ function applyRowBudget(
       totalRowsBeforeTruncation: result.data.length,
     },
   };
-}
-
-function effectiveTimeout(
-  capabilityTimeoutMs: number | undefined,
-  options: DataExecutorOptions | undefined,
-): number {
-  const maximum = positiveInteger(options?.maximumTimeoutMs, 30_000);
-  const requested = positiveInteger(
-    capabilityTimeoutMs,
-    positiveInteger(options?.defaultTimeoutMs, 10_000),
-  );
-  return Math.min(requested, maximum);
-}
-
-function positiveInteger(value: number | undefined, fallback: number): number {
-  return Number.isInteger(value) && Number(value) > 0 ? Number(value) : fallback;
-}
-
-function createExecutionSignal(
-  externalSignal: AbortSignal | undefined,
-  timeoutMs: number,
-): {
-  signal: AbortSignal;
-  timedOut(): boolean;
-  cleanup(): void;
-} {
-  const controller = new AbortController();
-  let timeoutTriggered = false;
-  const abortFromExternal = () => controller.abort(externalSignal?.reason);
-
-  if (externalSignal?.aborted) {
-    abortFromExternal();
-  } else {
-    externalSignal?.addEventListener("abort", abortFromExternal, { once: true });
-  }
-
-  const timer = setTimeout(() => {
-    timeoutTriggered = true;
-    controller.abort(new Error("RenderYes capability timeout"));
-  }, timeoutMs);
-
-  return {
-    signal: controller.signal,
-    timedOut: () => timeoutTriggered,
-    cleanup() {
-      clearTimeout(timer);
-      externalSignal?.removeEventListener("abort", abortFromExternal);
-    },
-  };
-}
-
-function raceWithAbort<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
-  if (signal.aborted) return Promise.reject(signal.reason);
-  return Promise.race([
-    promise,
-    new Promise<never>((_resolve, reject) => {
-      signal.addEventListener(
-        "abort",
-        () => reject(signal.reason ?? new Error("Aborted")),
-        { once: true },
-      );
-    }),
-  ]);
 }
 
 function failure(

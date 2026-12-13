@@ -1,5 +1,6 @@
 import { hashContent } from "./hash.js";
 import type {
+  ActionDescriptor,
   CapabilityCatalog,
   CapabilityDescriptor,
   CapabilitySupport,
@@ -73,6 +74,7 @@ export function validateCapabilityCatalogDefinition(
     ...duplicateIssues(catalog.sources, "sources"),
     ...duplicateIssues(catalog.capabilities, "capabilities"),
     ...duplicateIssues(catalog.relationships, "relationships"),
+    ...duplicateIssues(catalog.actions ?? [], "actions"),
   ];
 
   const dataTypes = new Map(catalog.dataTypes.map((entry) => [entry.id, entry]));
@@ -188,6 +190,68 @@ export function validateCapabilityCatalogDefinition(
     }
   });
 
+  (catalog.actions ?? []).forEach((action, index) => {
+    const path = `actions[${index}]`;
+
+    // One namespace, two kinds. A plan names capabilities by id and a press
+    // names actions by id; an id that meant both would let a lookup on one
+    // side find the other, and the whole point of a separate list is that no
+    // lookup can.
+    if (capabilityIds.has(action.id)) {
+      issues.push({
+        path: `${path}.id`,
+        message: `Action id "${action.id}" is also a capability id`,
+      });
+    }
+
+    action.sourceIds.forEach((sourceId, sourceIndex) => {
+      if (!sourceIds.has(sourceId)) {
+        issues.push({
+          path: `${path}.sourceIds[${sourceIndex}]`,
+          message: `Unknown source "${sourceId}"`,
+        });
+      }
+    });
+
+    if (action.inputSchema.type !== "object") {
+      issues.push({
+        path: `${path}.inputSchema`,
+        message: "Action inputSchema must be a JSON Schema object",
+      });
+    }
+
+    if (action.inputSchema.additionalProperties !== false) {
+      issues.push({
+        path: `${path}.inputSchema.additionalProperties`,
+        message: "Action inputSchema must reject additional properties",
+      });
+    }
+
+    // Stricter than a read's rule, for a reason a read does not have: a read's
+    // params come from a validated plan, an action's input comes straight from
+    // a browser. A session key that is also an input property is a browser
+    // naming its own identity, whatever the server then overwrites it with.
+    const contentKeys = topLevelProperties(action.inputSchema);
+    action.requiredSessionKeys.forEach((sessionKey, sessionIndex) => {
+      if (contentKeys.has(sessionKey)) {
+        issues.push({
+          path: `${path}.requiredSessionKeys[${sessionIndex}]`,
+          message: `Session key "${sessionKey}" is also exposed as a browser-controlled input property`,
+        });
+      }
+    });
+
+    if (
+      action.policy.authentication === "public" &&
+      (action.policy.requiredPermissions?.length ?? 0) > 0
+    ) {
+      issues.push({
+        path: `${path}.policy.requiredPermissions`,
+        message: "An action with required permissions must use session authentication",
+      });
+    }
+  });
+
   catalog.relationships.forEach((relationship, index) => {
     const path = `relationships[${index}]`;
     const fromType = dataTypes.get(relationship.from.dataTypeId);
@@ -278,6 +342,11 @@ export interface PlannerManifest {
 /**
  * Projects the trusted server catalog into the only form a planner may receive. Loader code,
  * session-key names, endpoint details, source URLs, cache settings, and join keys stay server-side.
+ *
+ * `catalog.actions` is not projected, and must never be: the manifest is what a
+ * model reads, and a model that can see an action can be talked into naming
+ * one. The planner's contract has no place for an action id, so a plan cannot
+ * carry one either — `test/actions.test.ts` pins both halves.
  */
 export function createPlannerManifest(catalog: CapabilityCatalog): PlannerManifest {
   return {
@@ -316,6 +385,13 @@ export function findCapability(
   capabilityId: string,
 ): CapabilityDescriptor | undefined {
   return catalog.capabilities.find((capability) => capability.id === capabilityId);
+}
+
+export function findAction(
+  catalog: CapabilityCatalog,
+  actionId: string,
+): ActionDescriptor | undefined {
+  return (catalog.actions ?? []).find((action) => action.id === actionId);
 }
 
 /** Shapes that are a list of rows, and therefore the only ones a filter or sort means anything against. */

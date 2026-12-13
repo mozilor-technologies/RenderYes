@@ -3,8 +3,10 @@ import {
   compileApprovedOpenApiCatalog,
   createOpenApiCatalogInventory,
   detectOpenApiDocumentDrift,
+  draftOpenApiActionSelections,
   hashOpenApiDocument,
   importOpenApiCatalogInventory,
+  listOpenApiActionCandidates,
   listOpenApiGetOperations,
   listOpenApiOperations,
 } from "../src/openapi.js";
@@ -430,5 +432,293 @@ describe("OpenAPI description drift", () => {
     expect(drift[0]?.approvedDocumentHash).toBe(hashOpenApiDocument(productsDocument));
     expect(drift[0]?.currentDocumentHash).toBe(hashOpenApiDocument(moved));
     expect(drift[0]?.approvedDocumentHash).not.toBe(drift[0]?.currentDocumentHash);
+  });
+});
+
+describe("OpenAPI actions bound from the same review", () => {
+  const hotelDocument = {
+    openapi: "3.1.0",
+    info: { title: "Hotel", version: "1.0.0" },
+    servers: [{ url: "https://api.hotel.test" }],
+    paths: {
+      "/rooms": {
+        get: {
+          operationId: "listRooms",
+          responses: {
+            "200": {
+              description: "Rooms",
+              content: {
+                "application/json": {
+                  schema: {
+                    type: "array",
+                    items: {
+                      type: "object",
+                      properties: { id: { type: "string" }, name: { type: "string" } },
+                      required: ["id", "name"],
+                    },
+                  },
+                },
+              },
+            },
+          },
+        },
+      },
+      "/rooms/{roomId}/book": {
+        post: {
+          operationId: "bookRoom",
+          summary: "Book this room for the signed-in guest.",
+          parameters: [
+            { name: "roomId", in: "path", required: true, schema: { type: "string" } },
+          ],
+          requestBody: {
+            required: true,
+            content: {
+              "application/json": {
+                schema: {
+                  type: "object",
+                  properties: {
+                    nights: { type: "integer", minimum: 1 },
+                    promoCode: { type: "string" },
+                  },
+                  required: ["nights"],
+                },
+              },
+            },
+          },
+          responses: {
+            "201": {
+              description: "Booked",
+              content: {
+                "application/json": {
+                  schema: {
+                    type: "object",
+                    properties: {
+                      bookingId: { type: "string" },
+                      total: { type: "number" },
+                      internalMargin: { type: "number" },
+                    },
+                    required: ["bookingId", "total"],
+                  },
+                },
+              },
+            },
+          },
+        },
+      },
+      "/bookings/{bookingId}": {
+        delete: {
+          operationId: "cancelBooking",
+          summary: "Cancel a booking.",
+          parameters: [
+            { name: "bookingId", in: "path", required: true, schema: { type: "string" } },
+          ],
+          responses: { "204": { description: "Cancelled" } },
+        },
+      },
+    },
+  };
+  const catalog = { id: "hotel", version: "1.0.0", description: "Hotel reads and writes." };
+  const source = { id: "hotel-api", label: "Hotel API" };
+  const reads = [
+    {
+      operationId: "listRooms",
+      capabilityId: "rooms.list",
+      dataTypeId: "room",
+      resultShape: "collection" as const,
+    },
+  ];
+
+  it("compiles a reviewed POST into an action descriptor and a server-side binding", () => {
+    const inventory = createOpenApiCatalogInventory({
+      document: hotelDocument,
+      catalog,
+      source,
+      operations: reads,
+      actions: [
+        { operationId: "bookRoom", actionId: "rooms.book", requiredSessionKeys: ["guestId"] },
+        { operationId: "cancelBooking", actionId: "bookings.cancel" },
+      ],
+    });
+    expect(inventory.actions?.map((action) => action.method)).toEqual(["POST", "DELETE"]);
+    expect(inventory.actions?.[0]?.availableVisitorParameters.map((p) => p.id)).toEqual([
+      "roomId",
+      "body.nights",
+      "body.promoCode",
+    ]);
+    expect(inventory.actions?.[1]?.availableOutputFields).toEqual([]);
+
+    const compiled = compileApprovedOpenApiCatalog(hotelDocument, inventory, {
+      schemaVersion: "1.0",
+      reviewSourceHash: inventory.reviewSourceHash,
+      operations: [
+        {
+          capabilityId: "rooms.list",
+          approvedVisitorParameters: [],
+          approvedOutputFields: ["id", "name"],
+          policy: { authentication: "public" },
+        },
+      ],
+      actions: [
+        {
+          actionId: "rooms.book",
+          approvedVisitorParameters: ["roomId", "body.nights"],
+          approvedOutputFields: ["bookingId", "total"],
+          policy: { authentication: "session", confirm: true },
+        },
+        {
+          actionId: "bookings.cancel",
+          approvedVisitorParameters: ["bookingId"],
+          approvedOutputFields: [],
+          policy: { authentication: "session", confirm: true, requiredPermissions: ["guest"] },
+        },
+      ],
+    });
+
+    expect(compiled.catalog.actions).toHaveLength(2);
+    const book = compiled.catalog.actions?.[0];
+    expect(book).toMatchObject({
+      id: "rooms.book",
+      kind: "action",
+      purpose: "Book this room for the signed-in guest.",
+      requiredSessionKeys: ["guestId"],
+      sourceIds: ["hotel-api"],
+      policy: { authentication: "session", confirm: true },
+    });
+    // Only the approved parameters, and the required body field is enforced.
+    expect(book?.inputSchema).toMatchObject({
+      additionalProperties: false,
+      properties: { roomId: { type: "string" }, nights: { type: "integer" } },
+    });
+    expect(book?.inputSchema.properties).not.toHaveProperty("promoCode");
+    // Only the approved response fields, closed.
+    expect(book?.outputSchema).toMatchObject({
+      additionalProperties: false,
+      properties: { bookingId: { type: "string" }, total: { type: "number" } },
+    });
+    expect(book?.outputSchema.properties).not.toHaveProperty("internalMargin");
+    // A 204 is the empty object.
+    expect(compiled.catalog.actions?.[1]?.outputSchema).toEqual({
+      type: "object",
+      properties: {},
+      additionalProperties: false,
+    });
+
+    expect(compiled.actionBindings.get("rooms.book")).toMatchObject({
+      method: "POST",
+      path: "/rooms/{roomId}/book",
+      serverUrl: "https://api.hotel.test",
+      contentParameters: ["roomId"],
+      bodyParameters: ["nights"],
+      exposeFields: ["bookingId", "total"],
+    });
+    expect(compiled.actionBindings.get("bookings.cancel")).toMatchObject({
+      method: "DELETE",
+      bodyParameters: [],
+    });
+    // Never in the planner's view.
+    expect(JSON.stringify(compiled.plannerManifest)).not.toContain("rooms.book");
+  });
+
+  it("keeps the review hash and catalog hash unchanged when no actions are named", () => {
+    const before = createOpenApiCatalogInventory({
+      document: hotelDocument,
+      catalog,
+      source,
+      operations: reads,
+    });
+    const withEmpty = createOpenApiCatalogInventory({
+      document: hotelDocument,
+      catalog,
+      source,
+      operations: reads,
+      actions: [],
+    });
+    expect(withEmpty.reviewSourceHash).toBe(before.reviewSourceHash);
+    expect(withEmpty).not.toHaveProperty("actions");
+    const compiled = compileApprovedOpenApiCatalog(hotelDocument, before, {
+      schemaVersion: "1.0",
+      reviewSourceHash: before.reviewSourceHash,
+      operations: [
+        {
+          capabilityId: "rooms.list",
+          approvedVisitorParameters: [],
+          approvedOutputFields: ["id"],
+          policy: { authentication: "public" },
+        },
+      ],
+    });
+    expect(compiled.catalog).not.toHaveProperty("actions");
+    expect(compiled.actionBindings.size).toBe(0);
+  });
+
+  it("refuses a named action the decisions say nothing about, or decide without confirm", () => {
+    const inventory = createOpenApiCatalogInventory({
+      document: hotelDocument,
+      catalog,
+      source,
+      operations: reads,
+      actions: [{ operationId: "bookRoom", actionId: "rooms.book" }],
+    });
+    const readDecision = {
+      capabilityId: "rooms.list",
+      approvedVisitorParameters: [],
+      approvedOutputFields: ["id"],
+      policy: { authentication: "public" as const },
+    };
+    expect(() =>
+      compileApprovedOpenApiCatalog(hotelDocument, inventory, {
+        schemaVersion: "1.0",
+        reviewSourceHash: inventory.reviewSourceHash,
+        operations: [readDecision],
+      }),
+    ).toThrow(/exactly one selection for action "rooms.book"/);
+    expect(() =>
+      compileApprovedOpenApiCatalog(hotelDocument, inventory, {
+        schemaVersion: "1.0",
+        reviewSourceHash: inventory.reviewSourceHash,
+        operations: [readDecision],
+        actions: [
+          {
+            actionId: "rooms.book",
+            approvedVisitorParameters: ["roomId", "body.nights"],
+            approvedOutputFields: [],
+            policy: { authentication: "session" } as never,
+          },
+        ],
+      }),
+    ).toThrow();
+    // Naming an action changes the review hash, so stale decisions do not bind.
+    const without = createOpenApiCatalogInventory({
+      document: hotelDocument,
+      catalog,
+      source,
+      operations: reads,
+    });
+    expect(without.reviewSourceHash).not.toBe(inventory.reviewSourceHash);
+  });
+
+  it("lists state-changing candidates and drafts selections only for those the classifier confirms", () => {
+    const candidates = listOpenApiActionCandidates(hotelDocument);
+    expect(candidates.map((candidate) => `${candidate.method} ${candidate.path}`)).toEqual([
+      "post /rooms/{roomId}/book",
+      "delete /bookings/{bookingId}",
+    ]);
+    expect(candidates[1]?.classificationInput).not.toHaveProperty("outputShape");
+
+    const drafts = draftOpenApiActionSelections({
+      candidates,
+      classifications: [
+        { operationKey: "post:/rooms/{roomId}/book", effect: "state-changing-action" },
+        { operationKey: "delete:/bookings/{bookingId}", effect: "ambiguous" },
+      ],
+    });
+    expect(drafts).toEqual([
+      {
+        actionId: "bookRoom",
+        operationId: "bookRoom",
+        method: "post",
+        purpose: "Book this room for the signed-in guest.",
+      },
+    ]);
   });
 });

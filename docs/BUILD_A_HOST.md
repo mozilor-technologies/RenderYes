@@ -105,6 +105,7 @@ dependency, even when the frontend already declares it.
 | Components | Semantic ID, description, closed props, compatible data slots                                    | React implementation and registered renderer paths          |
 | UI         | Approved composition intent                                                                      | Markup, CSS, responsive behavior, formatters                |
 | A2UI       | Downstream trusted messages                                                                      | Compilation and immutable data bindings                     |
+| Actions    | Nothing — the planner manifest carries none and a plan cannot name one                           | Descriptor, runtime, confirmation tokens, audit line        |
 
 Additional enforced boundaries:
 
@@ -120,7 +121,9 @@ Additional enforced boundaries:
 - The browser receives no model, data, or indexing credentials; identity/authorization params
   never pass through the model.
 - Loaders enforce the host's own authorization; the model cannot widen access.
-- State-changing actions are unsupported; the current capability surface is read-only.
+- Composition is read-only. A registered action runs only from a visitor's press on a component
+  the published UI catalog wires to it, under the visitor's session, with the input validated and
+  identity resolved server-side, confirmed where the policy asks, and audited on every outcome.
 - Saved views are owner-scoped. Prompt retention and model-training policy are
   controlled by the host and its selected model provider.
 
@@ -642,7 +645,11 @@ like any other change. A schema change that invalidates a decisions file fails
 the boot. Use this route when the catalog must be
 reproducible in production.
 
-Currently GraphQL-specific. Four steps: inventory → decide → compile → publish.
+Shown for GraphQL. Four steps: inventory → decide → compile → publish. An
+OpenAPI description takes the same four through
+`@renderyes/capability-catalog/openapi`, where a state-changing operation can
+also be named as an action and bound without code — see "Actions the service
+runs" in `INTEGRATION.md`.
 
 > **A note on names.** *Inventory* is the machine's reading of your schema:
 > what could be offered, hash-locked, not yours to edit. *Decisions* is yours:
@@ -907,6 +914,30 @@ The publish call may reference `"support-api"` and nothing else, so it cannot
 reach any other secret in the process; an unrecognised id is rejected rather
 than resolved. The token is read from `process.env` per request, so rotating it
 takes effect without republishing.
+
+That one credential is shared by every visitor. When the upstream has its own
+per-user rules — a role dashboard, an API that scopes rows by the caller —
+give the service a per-request answer instead. RenderYes never signs a visitor
+in; the hook only carries what your session already holds:
+
+```js
+createViewServer({
+  resolveSession: (request) => verify(request.headers.get("authorization")),
+  openapi: {
+    // Called before every OpenAPI read or action, with the verified session,
+    // the capability or action id, the resolved identity, and the destination.
+    // Merged over the published credentialId headers: what you return wins.
+    resolveHeaders: ({ session, destinationOrigin }) =>
+      destinationOrigin === "https://api.internal.example"
+        ? { authorization: `Bearer ${session.upstreamToken}` }
+        : {},
+  },
+});
+```
+
+Leave it unset and nothing changes. The catalog probe's second pass withholds
+both the credential and the hook's answer, so "not-required" still means what
+it says.
 
 `allowedUpstreamOrigins` is checked in three places, not just `baseUrl`: a
 binding's `serverUrl` (which replaces the base outright) and a binding's

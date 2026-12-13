@@ -110,7 +110,8 @@ type RoutedMethod =
   | "rollbackPublishedCatalog"
   | "deletePublishedCatalog"
   | "probePublishedCatalog"
-  | "planAgainstPublishedCatalog";
+  | "planAgainstPublishedCatalog"
+  | "runAction";
 
 export interface ViewHttpRoute {
   method: "GET" | "POST";
@@ -163,6 +164,10 @@ export const VIEW_HTTP_ROUTES: readonly ViewHttpRoute[] = Object.freeze([
   { method: "GET", path: "/api/views", serverMethod: "listSavedViews", admin: false },
   { method: "POST", path: "/api/views/reopen", serverMethod: "reopenSavedView", admin: false },
   { method: "POST", path: "/api/views/delete", serverMethod: "deleteSavedView", admin: false },
+  // A visitor's press on a rendered component, carried as itself. Visitor-
+  // facing like compose: the session it runs under is the visitor's, and
+  // every authorization decision is made server-side from that session.
+  { method: "POST", path: "/api/actions", serverMethod: "runAction", admin: false },
   // Owner-facing. Called by the catalog review app and the publish CLI.
   { method: "POST", path: "/api/catalog", serverMethod: "publishReviewedCatalog", admin: true },
   { method: "GET", path: "/api/catalog", serverMethod: "listPublishedCatalogs", admin: true },
@@ -795,6 +800,30 @@ async function dispatch<Session>(
         ...(asString(body.providerId) ? { providerId: asString(body.providerId)! } : {}),
         request,
       });
+
+    case "runAction": {
+      // The origin is required, not defaulted: a request that cannot say
+      // which registered component raised it is not a press, and the server
+      // has nothing to check it against.
+      const origin = asRecord(body.origin);
+      return server.runAction({
+        catalogId: requireString(body.catalogId, "catalogId"),
+        actionId: requireString(body.actionId, "actionId"),
+        input: body.input === undefined ? {} : body.input,
+        ...(asString(body.confirmationToken)
+          ? { confirmationToken: asString(body.confirmationToken)! }
+          : {}),
+        origin: {
+          componentId: requireString(origin.componentId, "origin.componentId"),
+          actionName: requireString(origin.actionName, "origin.actionName"),
+          ...(asString(origin.surfaceId) ? { surfaceId: asString(origin.surfaceId)! } : {}),
+          ...(asString(origin.sourceComponentId)
+            ? { sourceComponentId: asString(origin.sourceComponentId)! }
+            : {}),
+        },
+        request,
+      });
+    }
   }
 }
 

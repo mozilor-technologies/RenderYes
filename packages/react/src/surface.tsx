@@ -1,6 +1,11 @@
 import { A2uiSurface } from "@a2ui/react/v0_9";
 import { MessageProcessor, type A2uiMessage } from "@a2ui/web_core/v0_9";
 import { Component, useMemo, type ErrorInfo, type ReactNode } from "react";
+import {
+  SurfaceActionContext,
+  useActionListener,
+  type ViewActionListener,
+} from "./actions.js";
 import { RenderBoundary } from "./isolated-view.js";
 import { useChromeOptions, useChromeState } from "./chrome-state.js";
 import { SurfacePanels, panelHeading, topLevelPanelIds } from "./panels.js";
@@ -85,6 +90,13 @@ export interface ViewSurfaceProps {
    * it always has. The packaged chrome passes `true`.
    */
   panels?: boolean;
+  /**
+   * Receives every action a component in this surface raises, before the
+   * provider's `onAction`. For a host that keeps several surfaces on screen —
+   * one per turn — and wants to know which one the press came from without
+   * reading `surfaceId` off the action.
+   */
+  onAction?: ViewActionListener;
 }
 
 /**
@@ -95,10 +107,15 @@ export interface ViewSurfaceProps {
  * lived in every call site and pinning was available only from the one that
  * knew to ask.
  */
-export function ViewSurface({ messages: given, panels = false }: ViewSurfaceProps) {
+export function ViewSurface({
+  messages: given,
+  panels = false,
+  onAction,
+}: ViewSurfaceProps) {
   const session = useViewCompose();
   const messages = given ?? session.messages;
   const { catalog, config } = useView();
+  const onViewAction = useActionListener(onAction);
   // `messages` is fully replaced (not appended to) on every `/api/compose`
   // response — see `submit()` in use-compose.ts, which calls `setMessages(...)`
   // with the new response's whole array, never accumulates. Each submission is
@@ -126,7 +143,10 @@ export function ViewSurface({ messages: given, panels = false }: ViewSurfaceProp
   const { surfaces, processError } = useMemo(() => {
     if (messages.length === 0) return { surfaces: [], processError: null };
     try {
-      const processor = new MessageProcessor([catalog]);
+      // The listener is stable for the component's lifetime (see
+      // `useActionListener`), so a host's changing handler never rebuilds the
+      // processor — and with it every surface — on a re-render.
+      const processor = new MessageProcessor([catalog], onViewAction);
       processor.processMessages([...messages]);
       return {
         surfaces: Array.from(processor.model.surfacesMap.values()),
@@ -139,7 +159,7 @@ export function ViewSurface({ messages: given, panels = false }: ViewSurfaceProp
           cause instanceof Error ? cause.message : "Could not read the composed result.",
       };
     }
-  }, [catalog, messages]);
+  }, [catalog, messages, onViewAction]);
 
   if (processError !== null) {
     return (
@@ -163,7 +183,16 @@ export function ViewSurface({ messages: given, panels = false }: ViewSurfaceProp
         {panels ? (
           <PanelledSurface messages={messages} />
         ) : (
-          surfaces.map((surface) => <A2uiSurface key={surface.id} surface={surface} />)
+          // Each surface tells the components inside it which surface they
+          // are in and whose listeners to reach — see `SurfaceActionContext`.
+          surfaces.map((surface) => (
+            <SurfaceActionContext.Provider
+              key={surface.id}
+              value={{ surfaceId: surface.id, listener: onViewAction }}
+            >
+              <A2uiSurface surface={surface} />
+            </SurfaceActionContext.Provider>
+          ))
         )}
       </SurfaceErrorBoundary>
     </RenderBoundary>

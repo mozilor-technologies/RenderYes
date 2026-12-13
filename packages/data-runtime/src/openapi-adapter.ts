@@ -1,10 +1,18 @@
 import { z } from "zod";
 import type {
+  ActionExecutionContext,
+  ActionRuntime,
   CapabilityExecutionContext,
   CapabilityRuntime,
 } from "@renderyes/capability-catalog/server";
-import type { CapabilityExecutionResult } from "@renderyes/capability-catalog";
-import type { OpenApiOperationBinding } from "@renderyes/capability-catalog/openapi";
+import type {
+  ActionExecutionResult,
+  CapabilityExecutionResult,
+} from "@renderyes/capability-catalog";
+import type {
+  OpenApiActionBinding,
+  OpenApiOperationBinding,
+} from "@renderyes/capability-catalog/openapi";
 
 const DEFAULT_MAX_ATTEMPTS = 3;
 const DEFAULT_RETRY_BASE_DELAY_MS = 200;
@@ -30,9 +38,7 @@ export interface OpenApiRuntimeOptions {
    * A capability declaring `requiredSessionKeys` with no hook here is refused
    * at execution — see `forwardsIdentity` on `CapabilityRuntime`.
    */
-  headers?: (context: {
-    identity: Readonly<Record<string, unknown>>;
-  }) => MaybePromise<Record<string, string>>;
+  headers?: (context: OpenApiHeaderContext) => MaybePromise<Record<string, string>>;
   /**
    * Re-checks the resolved URL against the host's upstream allowlist, on every
    * request, immediately before the credential is attached.
@@ -54,6 +60,23 @@ export interface OpenApiRuntimeOptions {
 }
 
 type MaybePromise<T> = T | Promise<T>;
+
+/**
+ * What a header resolver is told about the call it is about to credential.
+ *
+ * `identity` is what the executor resolved from the session for the declared
+ * `requiredSessionKeys`. `url` is the resolved destination, already checked
+ * against the allowlist, so a resolver can vary the credential by where the
+ * request is going. Exactly one of `capabilityId` and `actionId` is set.
+ */
+export interface OpenApiHeaderContext {
+  identity: Readonly<Record<string, unknown>>;
+  capabilityId?: string;
+  actionId?: string;
+  sourceId: string;
+  method: string;
+  url: string;
+}
 
 /**
  * Builds a fetch-based CapabilityRuntime for one approved, read-only OpenAPI
@@ -95,6 +118,163 @@ export function createOpenApiRuntime(options: OpenApiRuntimeOptions): Capability
         now,
       }),
   };
+}
+
+export interface OpenApiActionRuntimeOptions {
+  /** The compiled binding for one approved action, from a CompiledOpenApiCatalog. */
+  binding: OpenApiActionBinding;
+  /** Must match the sourceId declared on the compiled action. */
+  sourceId: string;
+  baseUrl?: string;
+  /** Same contract as `OpenApiRuntimeOptions.headers`. */
+  headers?: OpenApiRuntimeOptions["headers"];
+  /** Same contract as `OpenApiRuntimeOptions.assertAllowedUpstream`. */
+  assertAllowedUpstream?: (url: string) => void;
+  fetchImpl?: typeof fetch;
+}
+
+/**
+ * Builds the runtime for one approved OpenAPI action: a single request, never
+ * retried. A write whose outcome is uncertain must not be repeated by this
+ * layer — the visitor sees the failure and decides. Forwards only the
+ * approved URL and body allow-lists; the response goes back raw for the
+ * executor to validate against the approved output schema, exactly as for a
+ * read. A 2xx with no body is the empty object, which is what an action with
+ * no exposed fields is declared to return.
+ */
+export function createOpenApiActionRuntime(
+  options: OpenApiActionRuntimeOptions,
+): ActionRuntime {
+  const fetchImpl = options.fetchImpl ?? fetch;
+  return {
+    actionId: options.binding.actionId,
+    inputSchema: z.record(z.string(), z.unknown()),
+    outputSchema: z.unknown(),
+    execute: (input, context) => executeOpenApiAction(options, input, context, fetchImpl),
+  };
+}
+
+async function executeOpenApiAction(
+  options: OpenApiActionRuntimeOptions,
+  input: unknown,
+  context: ActionExecutionContext,
+  fetchImpl: typeof fetch,
+): Promise<ActionExecutionResult<unknown>> {
+  const binding: OpenApiOperationBinding = {
+    capabilityId: options.binding.actionId,
+    method: "POST",
+    path: options.binding.path,
+    ...(options.binding.serverUrl ? { serverUrl: options.binding.serverUrl } : {}),
+    contentParameters: options.binding.contentParameters,
+    bodyParameters: options.binding.bodyParameters,
+    exposeFields: options.binding.exposeFields,
+    documentHash: options.binding.documentHash,
+  };
+  const request = buildRequest(binding, options.baseUrl, input);
+  if (!request.url) {
+    return {
+      ok: false,
+      error: {
+        code: "CONFIGURATION_ERROR",
+        message: "This action has no resolvable upstream URL",
+        retryable: false,
+      },
+    };
+  }
+  if (options.assertAllowedUpstream) options.assertAllowedUpstream(request.url);
+  if (context.signal?.aborted) throw context.signal.reason ?? new Error("Aborted");
+
+  const headers = options.headers
+    ? await options.headers({
+        identity: context.identity,
+        actionId: options.binding.actionId,
+        sourceId: options.sourceId,
+        method: options.binding.method,
+        url: request.url,
+      })
+    : {};
+  // A body is sent only when the approved allow-list has one; a DELETE with
+  // path parameters alone goes without.
+  const body =
+    options.binding.bodyParameters.length > 0 ? request.body : undefined;
+  if (body !== undefined && !hasHeader(headers, "content-type")) {
+    headers["content-type"] = "application/json";
+  }
+
+  let response: Response;
+  try {
+    response = await fetchImpl(request.url, {
+      method: options.binding.method,
+      headers,
+      ...(body !== undefined ? { body } : {}),
+      signal: context.signal,
+      // Same reasoning as the read path: a followed redirect would carry the
+      // credential to a destination the allowlist never saw.
+      redirect: "manual",
+    });
+  } catch (error) {
+    if (context.signal?.aborted) throw context.signal.reason ?? error;
+    return {
+      ok: false,
+      error: {
+        code: "UPSTREAM_UNAVAILABLE",
+        message: "The upstream API could not be reached",
+        // Marked retryable for the caller's information only: this runtime
+        // never retries a write itself.
+        retryable: true,
+      },
+    };
+  }
+
+  if (response.status >= 300 && response.status < 400) {
+    return {
+      ok: false,
+      error: {
+        code: "UPSTREAM_REDIRECTED",
+        message:
+          "The approved endpoint redirected. Publish the final destination instead — a redirect leaves the origin the catalog approved.",
+        retryable: false,
+      },
+    };
+  }
+  if (response.status === 429 || response.status >= 500) {
+    return {
+      ok: false,
+      error: {
+        code: response.status === 429 ? "UPSTREAM_RATE_LIMITED" : "UPSTREAM_UNAVAILABLE",
+        message:
+          response.status === 429
+            ? "The upstream API rate-limited this request"
+            : "The upstream API is currently unavailable",
+        retryable: true,
+      },
+    };
+  }
+  if (!response.ok) {
+    return {
+      ok: false,
+      error: {
+        code: "UPSTREAM_ERROR",
+        message: "The upstream API rejected this request",
+        retryable: false,
+      },
+    };
+  }
+
+  const text = await response.text();
+  if (text.trim() === "") return { ok: true, data: {} };
+  try {
+    return { ok: true, data: JSON.parse(text) as unknown };
+  } catch {
+    return {
+      ok: false,
+      error: {
+        code: "UPSTREAM_INVALID_RESPONSE",
+        message: "The upstream API returned a response that could not be parsed",
+        retryable: false,
+      },
+    };
+  }
 }
 
 interface ResolvedRuntimeConfig {
@@ -141,7 +321,13 @@ async function executeOpenApiOperation(
     // retry. This also keeps a slow/hanging resolver subject to the same
     // abort check above rather than running unguarded before it.
     const headers = options.headers
-      ? await options.headers({ identity: context.identity })
+      ? await options.headers({
+          identity: context.identity,
+          capabilityId: options.binding.capabilityId,
+          sourceId: options.sourceId,
+          method: options.binding.method,
+          url,
+        })
       : {};
     if (request.body !== undefined && !hasHeader(headers, "content-type")) {
       headers["content-type"] = "application/json";

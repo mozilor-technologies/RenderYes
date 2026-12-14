@@ -71,6 +71,27 @@ export type { ViewTriggerProps } from "./trigger.js";
 export type { ViewPageProps } from "./page.js";
 export { ViewSurface } from "./surface.js";
 export type { ViewSurfaceProps } from "./surface.js";
+/**
+ * A thread of cards, one composed view per turn, fed from outside: for an
+ * agent's conversation. A card re-sent with a known id or one that `replaces`
+ * another updates its slot in place, so a revised view keeps its state.
+ */
+export {
+  ViewThread,
+  applyThreadEvent,
+  placeCard,
+  threadActionReport,
+  threadEntries,
+  useViewThread,
+  THREAD_STYLES,
+} from "./thread.js";
+export type {
+  ThreadActionReport,
+  ThreadCard,
+  ThreadEntry,
+  ViewThreadProps,
+  ViewThreadState,
+} from "./thread.js";
 export {
   ViewNotices,
   ViewPrompt,

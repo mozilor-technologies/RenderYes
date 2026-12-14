@@ -41,6 +41,30 @@ exports; each package's `package.json` defines its public entry points.
 set, it renders only the launcher button and leaves the panel or page to the
 host.
 
+### `ViewThread`, a thread of cards
+
+For a conversation that shows one composed view per turn — an agent's — the
+package renders a list of cards fed from outside; it fetches nothing.
+
+- A card is `{ id, surfaceId, messages, pinned?, replaces? }`: `messages` is
+  what compose emitted, one card is one surface. `pinned` keeps it above the
+  turns; `replaces` names the card it revises.
+- `<ViewThread cards={cards} onAction={report => …} renderCard? />` inside a
+  `ViewProvider`. A card re-sent with a known id, or one whose `replaces`
+  names an id a slot ever held, updates that slot in place — C replacing B,
+  which replaced A, lands in A's slot — and the slot keeps its React key, so
+  a revised view's panels keep their state. An unknown reference is added at
+  the end.
+- `useViewThread(cards)` returns `{ entries, pinned }` for a host's own
+  layout; `placeCard`, `threadEntries` and `applyThreadEvent(cards, event)`
+  (folds a stream: `CARD` places its card, every other event is ignored) are
+  the same rules as functions.
+- `onAction` reports after a press went where it always goes — the service
+  for an action the component `runs`, confirmation included, or the host
+  page — as `{ cardId, surfaceId, componentId, actionName, status, code?,
+reason?, context, action }` with `status` one of `done`,
+  `confirmation-required`, `refused` or, for a host-handled action, `raised`.
+
 ### Compose state and failures
 
 The exported `ComposeState` type is the exact `useViewCompose()` return shape,

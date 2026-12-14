@@ -461,3 +461,65 @@ test("a caller's trace id is used for the compose's model calls, and a malformed
     await upstream.close();
   }
 });
+
+test("a refusal carries its code and what it would need, and the owner's log keeps it without the prompt unless asked", async () => {
+  const upstream = await startUpstream();
+  try {
+    const entries = [];
+    const server = await serverWith(upstream.baseUrl, {
+      unansweredLog: { onEntry: (entry) => entries.push(entry) },
+    });
+    const refusing = () => ({
+      id: "scripted",
+      async generatePlan() {
+        return {
+          modelId: "m",
+          value: {
+            status: "unsupported",
+            reason: "This site cannot vote on your behalf.",
+          },
+          usage: { calls: 1 },
+        };
+      },
+    });
+    const events = [];
+    const result = await server.composeAgainstPublishedCatalogs({
+      catalogId: "support-assist",
+      prompt: "upvote the first report",
+      request: {},
+      createProvider: refusing,
+      onEvent: (event) => events.push(event),
+    });
+    assert.equal(result.ok, false);
+    assert.equal(result.kind, "unsupported");
+    assert.equal(result.unanswered.code, "ACTION_NOT_VIEW");
+    assert.match(result.unanswered.needs, /registered action/);
+    const error = events.find((event) => event.type === "RUN_ERROR");
+    assert.equal(error.unanswered.code, "ACTION_NOT_VIEW");
+
+    const logged = server.listUnanswered("support-assist");
+    assert.equal(logged.length, 1);
+    assert.equal(logged[0].code, "ACTION_NOT_VIEW");
+    assert.equal(logged[0].kind, "unsupported");
+    assert.equal(
+      "prompt" in logged[0],
+      false,
+      "the visitor's words are not kept by default",
+    );
+    assert.deepEqual(entries, logged);
+    assert.deepEqual(server.listUnanswered("other"), []);
+
+    const keeping = await serverWith(upstream.baseUrl, {
+      unansweredLog: { keepPrompts: true },
+    });
+    await keeping.composeAgainstPublishedCatalogs({
+      catalogId: "support-assist",
+      prompt: "upvote the first report",
+      request: {},
+      createProvider: refusing,
+    });
+    assert.equal(keeping.listUnanswered()[0].prompt, "upvote the first report");
+  } finally {
+    await upstream.close();
+  }
+});

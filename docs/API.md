@@ -8,18 +8,18 @@ exports; each package's `package.json` defines its public entry points.
 
 ### `ViewProvider` config
 
-| Field              | Default            | Notes                                                                                                                                                          |
-| ------------------ | ------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `serviceUrl`       | —                  | Base URL immediately before the RenderYes `/api/*` paths. Use `""` for a direct same-origin mount; include a framework prefix only when the adapter strips it. |
-| `catalogId`        | —                  | The published capability catalog id.                                                                                                                           |
-| `components`       | —                  | Components registered with `defineHostComponent`.                                                                                                              |
-| `renderMode`       | `"isolated"`       | `"host"` renders in the host DOM and uses the host's CSS.                                                                                                      |
-| `styles`           | —                  | CSS injected into the isolation boundary.                                                                                                                      |
-| `uiCatalogId`      | `"<catalogId>:ui"` | Treat this as a storage key. Existing plans and saved views retain the id used when they were composed.                                                        |
-| `stream`           | `true`             | Set to `false` when a proxy buffers streaming responses.                                                                                                       |
-| `composeTimeoutMs` | 45 seconds         | Browser-side abort deadline for `/api/compose`. Keep the server deadline at or below it.                                                                       |
-| `savedViewParam`   | `"iv"`             | Query parameter containing an owner-scoped saved-view id. Set to `false` to manage URLs yourself.                                                              |
-| `getAuthHeaders`   | —                  | Returns the visitor's request headers and may refresh credentials asynchronously. Cookies are sent with `credentials: "include"`.                              |
+| Field              | Default            | Notes                                                                                                                                                                                                                                                          |
+| ------------------ | ------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `serviceUrl`       | —                  | Base URL immediately before the RenderYes `/api/*` paths. Use `""` for a direct same-origin mount; include a framework prefix only when the adapter strips it.                                                                                                 |
+| `catalogId`        | —                  | The published capability catalog id.                                                                                                                                                                                                                           |
+| `components`       | —                  | Components registered with `defineHostComponent`.                                                                                                                                                                                                              |
+| `renderMode`       | `"isolated"`       | `"host"` renders in the host DOM and uses the host's CSS.                                                                                                                                                                                                      |
+| `styles`           | —                  | CSS injected into the isolation boundary.                                                                                                                                                                                                                      |
+| `uiCatalogId`      | `"<catalogId>:ui"` | Treat this as a storage key. Existing plans and saved views retain the id used when they were composed.                                                                                                                                                        |
+| `stream`           | `true`             | Set to `false` when a proxy buffers streaming responses.                                                                                                                                                                                                       |
+| `composeTimeoutMs` | 45 seconds         | Browser-side abort deadline for `/api/compose`. Keep the server deadline at or below it.                                                                                                                                                                       |
+| `savedViewParam`   | `"iv"`             | Query parameter containing an owner-scoped saved-view id. Set to `false` to manage URLs yourself.                                                                                                                                                              |
+| `getAuthHeaders`   | —                  | Returns the visitor's request headers and may refresh credentials asynchronously. Cookies are sent with `credentials: "include"`.                                                                                                                              |
 | `onAction`         | —                  | Receives every action a rendered component raises (`useViewAction`), with `surfaceId`, `sourceComponentId` and the component's `context`. For a declared action that `runs` a catalog action, the service's answer is on `outcome` by the time this is called. |
 
 ### `ViewWorkspace` props
@@ -109,7 +109,15 @@ Visitor routes are called by `@renderyes/react`; admin routes are gated by
   `host.auditAction` must be wired for any action to run. `POST /api/actions`
   is the visitor route; `runAction` is the method behind it. An OpenAPI
   publish may carry `actionBindings` from `compileApprovedOpenApiCatalog`, and
-  each becomes the runtime for the action it names.
+  each becomes the runtime for the action it names. `listActions(catalogId)`
+  (admin `GET /api/catalog/actions?catalogId=`) reports each action with its
+  purpose, input schema, policy, whether a runtime is bound, and the registered
+  components whose declared action `runs` it, for code that proposes a change
+  by showing the right card. `host.allowExecution` may answer
+  `{ allowed: false, code, reason }`: the request fails with that code, the
+  visitor is told the reason as written, and the audit line carries the code.
+  `composeAgainstPublishedCatalogs` takes a `traceId` to record its model calls
+  under the caller's trace.
 - `catalogStore` persists published catalogs. Call
   `restorePublishedCatalogs()` once before accepting requests.
 - `allowCompose`, `planDeadlineMs`, `composeDeadlineMs`, `maxPromptLength` and

@@ -170,6 +170,9 @@ const VISITOR_ACTION_REASON: Record<string, string> = {
   ABORTED: "That was cancelled.",
 };
 
-export function visitorActionReason(code: string): string {
-  return VISITOR_ACTION_REASON[code] ?? "That could not be done.";
+export function visitorActionReason(code: string, hostReason?: string): string {
+  // The host's own refusal (`allowExecution` with a code) carries a reason
+  // written for the visitor; every other message is the operator's and
+  // stays behind the code.
+  return VISITOR_ACTION_REASON[code] ?? hostReason ?? "That could not be done.";
 }

@@ -1122,6 +1122,28 @@ export interface CatalogPublicationSummary {
 }
 
 /** One entry of `listPublishedCatalogs`. */
+/** One action of a published catalog, as `listActions` reports it. */
+export interface PublishedActionSummary {
+  actionId: string;
+  purpose: string;
+  version: string;
+  inputSchema: Record<string, unknown>;
+  policy: {
+    authentication: "public" | "session";
+    requiredPermissions: readonly string[];
+    confirm: boolean;
+  };
+  sourceIds: readonly string[];
+  /** Whether a runtime is published for it; an unbound action refuses every press. */
+  bound: boolean;
+  /**
+   * The registered components whose declared action `runs` this one, from the
+   * published UI catalog. Empty when none does, or when no UI catalog is
+   * published for the catalog.
+   */
+  runBy: Array<{ componentId: string; actionName: string; description: string }>;
+}
+
 export interface PublishedCatalogSummary {
   catalogId: string;
   version: string;
@@ -1834,7 +1856,21 @@ export interface ViewServer<Session> {
     onEvent?: (event: ComposeEvent) => void;
     /** Correlates every event of one run; supplied by the transport. */
     runId?: string;
+    /**
+     * The trace to record this compose's model calls under, as 32 lowercase
+     * hex characters, when the caller already has one — an agent turn that
+     * composes inside it wants one trace, not two. Absent or malformed, the
+     * compose starts its own.
+     */
+    traceId?: string;
   }): Promise<ComposeResult>;
+  /**
+   * The actions a published catalog holds, with what the published UI catalog
+   * wires to each: for code that proposes a change by showing the right card.
+   * Nothing here runs an action; only a visitor's press through `runAction`
+   * does. Input schemas are included, so this is an operator-side call.
+   */
+  listActions(catalogId: string): PublishedActionSummary[];
   getCoverageReport(catalogId: string): CoverageReport;
   /**
    * Everything this server can verify about an install without calling a
@@ -3690,6 +3726,7 @@ export function createViewServer<Session>(
     capabilityId: chosenCapabilityId,
     onEvent,
     runId,
+    traceId: callerTraceId,
   }: {
     catalogId: string;
     surfaceId?: string;
@@ -3737,6 +3774,7 @@ export function createViewServer<Session>(
     onEvent?: (event: ComposeEvent) => void;
     /** Correlates every event of one run. Supplied by the transport so it can report a failure under the same id. */
     runId?: string;
+    traceId?: string;
   }) {
     const composeRunId = runId ?? `run-${globalThis.crypto.randomUUID()}`;
     /**
@@ -3893,7 +3931,10 @@ export function createViewServer<Session>(
     let repairCount: number | undefined;
     // One id for the whole compose, so every repair attempt lands in the same
     // trace rather than looking like unrelated traffic.
-    const composeTraceId = newTraceId();
+    const composeTraceId =
+      callerTraceId !== undefined && /^[0-9a-f]{32}$/.test(callerTraceId)
+        ? callerTraceId
+        : newTraceId();
     /** Set when planning failed but a previous view is being served instead. */
     let fellBackFrom:
       | {
@@ -5253,16 +5294,51 @@ export function createViewServer<Session>(
     }
   }
 
+  function listActions(catalogId: string): PublishedActionSummary[] {
+    const registered = store.get(catalogId);
+    if (!registered) {
+      throw catalogUnavailableError(catalogId, "capability");
+    }
+    const site = uiStore.get(catalogId)?.site;
+    return (registered.catalog.actions ?? []).map((action) => ({
+      actionId: action.id,
+      purpose: action.purpose,
+      version: action.version,
+      inputSchema: action.inputSchema as Record<string, unknown>,
+      policy: {
+        authentication: action.policy.authentication,
+        requiredPermissions: [...(action.policy.requiredPermissions ?? [])],
+        confirm: action.policy.confirm === true,
+      },
+      sourceIds: [...action.sourceIds],
+      bound: registered.actionRuntimes.has(action.id),
+      runBy: (site?.components ?? []).flatMap((component) =>
+        Object.entries(component.actions ?? {})
+          .filter(([, declared]) => declared.runs === action.id)
+          .map(([actionName, declared]) => ({
+            componentId: component.id,
+            actionName,
+            description: declared.description,
+          })),
+      ),
+    }));
+  }
+
   async function runAction(payload: RunActionInput): Promise<ActionResult> {
     const { catalogId, actionId, origin } = payload;
-    const refused = (code: string): ActionResult => ({
+    const refused = (code: string, hostReason?: string): ActionResult => ({
       ok: false,
       kind: "refused",
       catalogId,
       actionId,
       code,
-      reason: visitorActionReason(code),
+      reason: visitorActionReason(code, hostReason),
     });
+    const refusedBy = (error: {
+      code: string;
+      message: string;
+      host?: true;
+    }): ActionResult => refused(error.code, error.host ? error.message : undefined);
 
     const registered = store.get(catalogId);
     if (!registered) {
@@ -5324,7 +5400,7 @@ export function createViewServer<Session>(
             completedAt: outcome.completedAt,
             sourceIds: outcome.sourceIds,
           }
-        : refused(outcome.error.code);
+        : refusedBy(outcome.error);
 
     if (!action?.policy.confirm) {
       // An unknown action reaches the executor so its refusal is audited there
@@ -5358,7 +5434,7 @@ export function createViewServer<Session>(
           authorized.error.message,
           origin,
         );
-        return refused(authorized.error.code);
+        return refusedBy(authorized.error);
       }
       const expiresAt = Date.now() + DEFAULT_CONFIRMATION_TTL_MS;
       const token = await confirmations.issue({
@@ -5415,6 +5491,7 @@ export function createViewServer<Session>(
 
   return {
     runAction,
+    listActions,
     classifyOperations,
     suggestSemanticTypes,
     proposeFieldSelection,

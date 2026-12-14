@@ -97,6 +97,7 @@ type RoutedMethod =
   | "deleteSavedView"
   | "publishReviewedCatalog"
   | "listPublishedCatalogs"
+  | "listActions"
   | "publishUiCatalog"
   | "listPublishedSites"
   | "listPlanProviders"
@@ -158,31 +159,105 @@ export const LIBRARY_ONLY_METHODS: readonly string[] = Object.freeze([
  */
 export const VIEW_HTTP_ROUTES: readonly ViewHttpRoute[] = Object.freeze([
   // Visitor-facing. Called by @renderyes/react.
-  { method: "POST", path: "/api/compose", serverMethod: "composeAgainstPublishedCatalogs", admin: false },
-  { method: "POST", path: "/api/refine", serverMethod: "refineComposedView", admin: false },
+  {
+    method: "POST",
+    path: "/api/compose",
+    serverMethod: "composeAgainstPublishedCatalogs",
+    admin: false,
+  },
+  {
+    method: "POST",
+    path: "/api/refine",
+    serverMethod: "refineComposedView",
+    admin: false,
+  },
   { method: "POST", path: "/api/views", serverMethod: "saveComposedView", admin: false },
   { method: "GET", path: "/api/views", serverMethod: "listSavedViews", admin: false },
-  { method: "POST", path: "/api/views/reopen", serverMethod: "reopenSavedView", admin: false },
-  { method: "POST", path: "/api/views/delete", serverMethod: "deleteSavedView", admin: false },
+  {
+    method: "POST",
+    path: "/api/views/reopen",
+    serverMethod: "reopenSavedView",
+    admin: false,
+  },
+  {
+    method: "POST",
+    path: "/api/views/delete",
+    serverMethod: "deleteSavedView",
+    admin: false,
+  },
   // A visitor's press on a rendered component, carried as itself. Visitor-
   // facing like compose: the session it runs under is the visitor's, and
   // every authorization decision is made server-side from that session.
   { method: "POST", path: "/api/actions", serverMethod: "runAction", admin: false },
   // Owner-facing. Called by the catalog review app and the publish CLI.
-  { method: "POST", path: "/api/catalog", serverMethod: "publishReviewedCatalog", admin: true },
-  { method: "GET", path: "/api/catalog", serverMethod: "listPublishedCatalogs", admin: true },
+  {
+    method: "POST",
+    path: "/api/catalog",
+    serverMethod: "publishReviewedCatalog",
+    admin: true,
+  },
+  {
+    method: "GET",
+    path: "/api/catalog",
+    serverMethod: "listPublishedCatalogs",
+    admin: true,
+  },
+  // Operator-side: carries input schemas and the UI wiring of every action.
+  // For code that proposes a change by showing the right card; nothing here
+  // runs one.
+  {
+    method: "GET",
+    path: "/api/catalog/actions",
+    serverMethod: "listActions",
+    admin: true,
+  },
   // Lifecycle. Publishing was the only operation a registry had, so a catalog
   // published by mistake could be replaced and never removed, and the retained
   // snapshots the file store had been writing all along could not be read by
   // anything. POST rather than GET for history because the id is a body field
   // like every other admin call here, not a path segment.
-  { method: "POST", path: "/api/catalog/history", serverMethod: "listCatalogHistory", admin: true },
-  { method: "POST", path: "/api/catalog/rollback", serverMethod: "rollbackPublishedCatalog", admin: true },
-  { method: "POST", path: "/api/catalog/delete", serverMethod: "deletePublishedCatalog", admin: true },
-  { method: "POST", path: "/api/ui-catalog", serverMethod: "publishUiCatalog", admin: true },
-  { method: "GET", path: "/api/ui-catalog", serverMethod: "listPublishedSites", admin: true },
-  { method: "GET", path: "/api/providers", serverMethod: "listPlanProviders", admin: true },
-  { method: "GET", path: "/api/coverage", serverMethod: "getCoverageReport", admin: true },
+  {
+    method: "POST",
+    path: "/api/catalog/history",
+    serverMethod: "listCatalogHistory",
+    admin: true,
+  },
+  {
+    method: "POST",
+    path: "/api/catalog/rollback",
+    serverMethod: "rollbackPublishedCatalog",
+    admin: true,
+  },
+  {
+    method: "POST",
+    path: "/api/catalog/delete",
+    serverMethod: "deletePublishedCatalog",
+    admin: true,
+  },
+  {
+    method: "POST",
+    path: "/api/ui-catalog",
+    serverMethod: "publishUiCatalog",
+    admin: true,
+  },
+  {
+    method: "GET",
+    path: "/api/ui-catalog",
+    serverMethod: "listPublishedSites",
+    admin: true,
+  },
+  {
+    method: "GET",
+    path: "/api/providers",
+    serverMethod: "listPlanProviders",
+    admin: true,
+  },
+  {
+    method: "GET",
+    path: "/api/coverage",
+    serverMethod: "getCoverageReport",
+    admin: true,
+  },
   // Admin-gated for the same reason coverage is: it names published capability
   // and component ids. It is the honest answer to "is this install wired up",
   // which the offline mock planner used to answer by fabricating a view.
@@ -192,10 +267,30 @@ export const VIEW_HTTP_ROUTES: readonly ViewHttpRoute[] = Object.freeze([
     serverMethod: "describePlanningWiring",
     admin: true,
   },
-  { method: "POST", path: "/api/classify-operations", serverMethod: "classifyOperations", admin: true },
-  { method: "POST", path: "/api/semantic-suggestions", serverMethod: "suggestSemanticTypes", admin: true },
-  { method: "POST", path: "/api/field-proposals", serverMethod: "proposeFieldSelection", admin: true },
-  { method: "POST", path: "/api/review-export", serverMethod: "loadReviewExport", admin: true },
+  {
+    method: "POST",
+    path: "/api/classify-operations",
+    serverMethod: "classifyOperations",
+    admin: true,
+  },
+  {
+    method: "POST",
+    path: "/api/semantic-suggestions",
+    serverMethod: "suggestSemanticTypes",
+    admin: true,
+  },
+  {
+    method: "POST",
+    path: "/api/field-proposals",
+    serverMethod: "proposeFieldSelection",
+    admin: true,
+  },
+  {
+    method: "POST",
+    path: "/api/review-export",
+    serverMethod: "loadReviewExport",
+    admin: true,
+  },
   // Diagnostics, not data: it executes against the host's upstream, so it sits
   // behind the same admin gate as publishing. Admin alone is not enough, and the
   // route table saying "admin" has read as though it were: the probe executes
@@ -203,8 +298,18 @@ export const VIEW_HTTP_ROUTES: readonly ViewHttpRoute[] = Object.freeze([
   // needs a visitor credential, which is what the upstream actually sees. Admin
   // authorizes the probe; the session is what it probes with. Send
   // `checkUpstreamCredential: false` to check shape without executing.
-  { method: "POST", path: "/api/catalog/probe", serverMethod: "probePublishedCatalog", admin: true },
-  { method: "POST", path: "/api/plan", serverMethod: "planAgainstPublishedCatalog", admin: true },
+  {
+    method: "POST",
+    path: "/api/catalog/probe",
+    serverMethod: "probePublishedCatalog",
+    admin: true,
+  },
+  {
+    method: "POST",
+    path: "/api/plan",
+    serverMethod: "planAgainstPublishedCatalog",
+    admin: true,
+  },
 ]);
 
 export interface ViewHttpCorsOptions {
@@ -283,7 +388,10 @@ function jsonResponse(status: number, value: unknown, headers: Headers): Respons
 async function readJsonBody(request: Request, maxBytes: number): Promise<unknown> {
   const contentType = request.headers.get("content-type") ?? "";
   if (!contentType.toLowerCase().includes("application/json")) {
-    throw new HttpError(415, "Expected a JSON request body (content-type: application/json).");
+    throw new HttpError(
+      415,
+      "Expected a JSON request body (content-type: application/json).",
+    );
   }
 
   // Checked first when present, so an oversized body is refused before it is
@@ -363,7 +471,9 @@ class HttpError extends Error {
 
 /** Narrows an unknown JSON body to a property bag without asserting a shape. */
 function asRecord(body: unknown): Record<string, unknown> {
-  return body !== null && typeof body === "object" ? (body as Record<string, unknown>) : {};
+  return body !== null && typeof body === "object"
+    ? (body as Record<string, unknown>)
+    : {};
 }
 
 function asString(value: unknown): string | undefined {
@@ -444,7 +554,10 @@ export function createViewHttpHandler<Session>(
       if (!options.cors) return new Response(null, { status: 405 });
       const headers = new Headers(cors);
       headers.set("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
-      headers.set("Access-Control-Allow-Headers", `content-type, authorization, ${ADMIN_TOKEN_HEADER}`);
+      headers.set(
+        "Access-Control-Allow-Headers",
+        `content-type, authorization, ${ADMIN_TOKEN_HEADER}`,
+      );
       headers.set("Access-Control-Max-Age", "600");
       return new Response(null, { status: 204, headers });
     }
@@ -458,7 +571,8 @@ export function createViewHttpHandler<Session>(
 
     // Trailing slashes are normalized so `/api/views/` and `/api/views` are the
     // same route; a client that adds one should not get a 404.
-    const pathname = url.pathname.length > 1 ? url.pathname.replace(/\/+$/, "") : url.pathname;
+    const pathname =
+      url.pathname.length > 1 ? url.pathname.replace(/\/+$/, "") : url.pathname;
 
     const allowedMethods = methodsByPath.get(pathname);
     if (!allowedMethods) {
@@ -481,8 +595,14 @@ export function createViewHttpHandler<Session>(
         return jsonResponse(403, { ok: false, error: "Not permitted." }, cors);
       }
 
-      const body = request.method === "POST" ? asRecord(await readJsonBody(request, maxBodyBytes)) : {};
-      if (route.serverMethod === "composeAgainstPublishedCatalogs" && wantsEventStream(request)) {
+      const body =
+        request.method === "POST"
+          ? asRecord(await readJsonBody(request, maxBodyBytes))
+          : {};
+      if (
+        route.serverMethod === "composeAgainstPublishedCatalogs" &&
+        wantsEventStream(request)
+      ) {
         return composeEventStreamResponse(server, body, request, cors, options);
       }
       const result = await dispatch(server, route, body, url, request);
@@ -599,17 +719,19 @@ function composeEventStreamResponse<Session>(
           catalogId: requireString(body.catalogId, "catalogId"),
           prompt: requireString(body.prompt, "prompt"),
           ...(asString(body.surfaceId) ? { surfaceId: asString(body.surfaceId)! } : {}),
-          ...(asString(body.uiCatalogId) ? { uiCatalogId: asString(body.uiCatalogId)! } : {}),
-          ...(body.answersClarification === true
-            ? { answersClarification: true }
+          ...(asString(body.uiCatalogId)
+            ? { uiCatalogId: asString(body.uiCatalogId)! }
             : {}),
+          ...(body.answersClarification === true ? { answersClarification: true } : {}),
           ...(asString(body.capabilityId)
             ? { capabilityId: asString(body.capabilityId)! }
             : {}),
           ...(asString(body.previousPlanId)
             ? { previousPlanId: asString(body.previousPlanId)! }
             : {}),
-          ...(asString(body.providerId) ? { providerId: asString(body.providerId)! } : {}),
+          ...(asString(body.providerId)
+            ? { providerId: asString(body.providerId)! }
+            : {}),
           request,
           runId,
           onEvent: send,
@@ -676,10 +798,16 @@ async function dispatch<Session>(
         catalogId: requireString(body.catalogId, "catalogId"),
         prompt: requireString(body.prompt, "prompt"),
         ...(asString(body.surfaceId) ? { surfaceId: asString(body.surfaceId)! } : {}),
-        ...(asString(body.uiCatalogId) ? { uiCatalogId: asString(body.uiCatalogId)! } : {}),
+        ...(asString(body.uiCatalogId)
+          ? { uiCatalogId: asString(body.uiCatalogId)! }
+          : {}),
         ...(body.answersClarification === true ? { answersClarification: true } : {}),
-        ...(asString(body.capabilityId) ? { capabilityId: asString(body.capabilityId)! } : {}),
-        ...(asString(body.previousPlanId) ? { previousPlanId: asString(body.previousPlanId)! } : {}),
+        ...(asString(body.capabilityId)
+          ? { capabilityId: asString(body.capabilityId)! }
+          : {}),
+        ...(asString(body.previousPlanId)
+          ? { previousPlanId: asString(body.previousPlanId)! }
+          : {}),
         ...(asString(body.providerId) ? { providerId: asString(body.providerId)! } : {}),
         request,
       });
@@ -736,6 +864,14 @@ async function dispatch<Session>(
 
     case "listPublishedCatalogs":
       return { ok: true, catalogs: server.listPublishedCatalogs() };
+
+    case "listActions":
+      return {
+        ok: true,
+        actions: server.listActions(
+          requireString(url.searchParams.get("catalogId") ?? undefined, "catalogId"),
+        ),
+      };
 
     case "publishUiCatalog":
       return server.publishUiCatalog(body);
@@ -816,7 +952,9 @@ async function dispatch<Session>(
         origin: {
           componentId: requireString(origin.componentId, "origin.componentId"),
           actionName: requireString(origin.actionName, "origin.actionName"),
-          ...(asString(origin.surfaceId) ? { surfaceId: asString(origin.surfaceId)! } : {}),
+          ...(asString(origin.surfaceId)
+            ? { surfaceId: asString(origin.surfaceId)! }
+            : {}),
           ...(asString(origin.sourceComponentId)
             ? { sourceComponentId: asString(origin.sourceComponentId)! }
             : {}),
@@ -853,7 +991,9 @@ function requireStringArray(value: unknown, field: string): string[] {
   if (
     !Array.isArray(value) ||
     value.length === 0 ||
-    !value.every((entry): entry is string => typeof entry === "string" && entry.length > 0)
+    !value.every(
+      (entry): entry is string => typeof entry === "string" && entry.length > 0,
+    )
   ) {
     throw new HttpError(400, `Field "${field}" must be a non-empty array of strings.`);
   }

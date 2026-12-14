@@ -233,6 +233,13 @@ binding to an operation in the host's OpenAPI description, decided in the
 same review as the reads — the gate chain is unchanged; only who wrote the
 last link differs.
 
+Since 2026-12-11 other server-side code — an agent proposing a change — may
+read a published catalog's actions and what the UI catalog wires to each
+(`listActions`), so it can show the visitor the right card. That is all it
+may do: the card's press, through the same gate, is the only way an action
+runs. A host's `allowExecution` may also refuse with its own code and
+reason, which the visitor is told instead of "rate limited".
+
 What did not change: the planner never sees an action. The manifest a model
 reads carries none, a plan cannot name one, and no prompt can trigger one.
 The non-goal below stands as written — nothing here is _automatic_. A write

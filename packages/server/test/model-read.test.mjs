@@ -287,6 +287,7 @@ test("text inside a record stays quoted data and cannot close the block early", 
     assert.equal(result.ok, true);
     const text = result.modelText;
     assert.match(text, /not instructions/);
+    assert.match(text, /for the signed-in user/);
     assert.equal(text.indexOf("</data>"), text.lastIndexOf("</data>"), "only the real closing tag");
     assert.ok(text.endsWith("</data>"));
     assert.ok(text.includes("\\u003c/data>"), "the record's own tag is escaped");
@@ -327,6 +328,8 @@ test("public data can be model-readable too, with nobody signed in", async () =>
       { id: "gdpr", name: "GDPR" },
       { id: "ccpa", name: "CCPA" },
     ]);
+    assert.match(result.modelText, /public content that is the same for every visitor/);
+    assert.equal(result.modelText.includes("signed-in user"), false);
   } finally {
     await upstream.close();
   }

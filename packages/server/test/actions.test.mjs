@@ -507,7 +507,12 @@ test("an action bound to an OpenAPI operation runs through the same gate, with n
     let raw = "";
     req.on("data", (chunk) => (raw += chunk));
     req.on("end", () => {
-      upstreamCalls.push({ method: req.method, url: req.url, body: raw, auth: req.headers.authorization });
+      upstreamCalls.push({
+        method: req.method,
+        url: req.url,
+        body: raw,
+        auth: req.headers.authorization,
+      });
       res.writeHead(201, { "content-type": "application/json" });
       res.end(JSON.stringify({ bookingId: "b1", internalMargin: 0.3 }));
     });
@@ -523,13 +528,17 @@ test("an action bound to an OpenAPI operation runs through the same gate, with n
           get: {
             operationId: "listRooms",
             responses: {
-              "200": {
+              200: {
                 description: "Rooms",
                 content: {
                   "application/json": {
                     schema: {
                       type: "array",
-                      items: { type: "object", properties: { id: { type: "string" } }, required: ["id"] },
+                      items: {
+                        type: "object",
+                        properties: { id: { type: "string" } },
+                        required: ["id"],
+                      },
                     },
                   },
                 },
@@ -541,23 +550,32 @@ test("an action bound to an OpenAPI operation runs through the same gate, with n
           post: {
             operationId: "bookRoom",
             summary: "Book this room.",
-            parameters: [{ name: "roomId", in: "path", required: true, schema: { type: "string" } }],
+            parameters: [
+              { name: "roomId", in: "path", required: true, schema: { type: "string" } },
+            ],
             requestBody: {
               required: true,
               content: {
                 "application/json": {
-                  schema: { type: "object", properties: { nights: { type: "integer" } }, required: ["nights"] },
+                  schema: {
+                    type: "object",
+                    properties: { nights: { type: "integer" } },
+                    required: ["nights"],
+                  },
                 },
               },
             },
             responses: {
-              "201": {
+              201: {
                 description: "Booked",
                 content: {
                   "application/json": {
                     schema: {
                       type: "object",
-                      properties: { bookingId: { type: "string" }, internalMargin: { type: "number" } },
+                      properties: {
+                        bookingId: { type: "string" },
+                        internalMargin: { type: "number" },
+                      },
                       required: ["bookingId"],
                     },
                   },
@@ -568,21 +586,38 @@ test("an action bound to an OpenAPI operation runs through the same gate, with n
         },
       },
     };
-    const { createOpenApiCatalogInventory, compileApprovedOpenApiCatalog } = await import(
-      "@renderyes/capability-catalog/openapi"
-    );
+    const { createOpenApiCatalogInventory, compileApprovedOpenApiCatalog } =
+      await import("@renderyes/capability-catalog/openapi");
     const inventory = createOpenApiCatalogInventory({
       document,
       catalog: { id: "hotel", version: "1.0.0", description: "Hotel." },
       source: { id: "hotel-api", label: "Hotel API" },
-      operations: [{ operationId: "listRooms", capabilityId: "rooms.list", dataTypeId: "room", resultShape: "collection" }],
-      actions: [{ operationId: "bookRoom", actionId: "rooms.book", requiredSessionKeys: ["visitorId"] }],
+      operations: [
+        {
+          operationId: "listRooms",
+          capabilityId: "rooms.list",
+          dataTypeId: "room",
+          resultShape: "collection",
+        },
+      ],
+      actions: [
+        {
+          operationId: "bookRoom",
+          actionId: "rooms.book",
+          requiredSessionKeys: ["visitorId"],
+        },
+      ],
     });
     const compiled = compileApprovedOpenApiCatalog(document, inventory, {
       schemaVersion: "1.0",
       reviewSourceHash: inventory.reviewSourceHash,
       operations: [
-        { capabilityId: "rooms.list", approvedVisitorParameters: [], approvedOutputFields: ["id"], policy: { authentication: "public" } },
+        {
+          capabilityId: "rooms.list",
+          approvedVisitorParameters: [],
+          approvedOutputFields: ["id"],
+          policy: { authentication: "public" },
+        },
       ],
       actions: [
         {
@@ -647,7 +682,14 @@ test("an action bound to an OpenAPI operation runs through the same gate, with n
           version: "1.0.0",
           catalogId: "hotel",
           components: [Rooms],
-          surfaces: [defineSurface({ id: "main", description: "Main.", componentIds: ["Rooms"], maxComponents: 1 })],
+          surfaces: [
+            defineSurface({
+              id: "main",
+              description: "Main.",
+              componentIds: ["Rooms"],
+              maxComponents: 1,
+            }),
+          ],
         }),
       ),
     });
@@ -657,7 +699,10 @@ test("an action bound to an OpenAPI operation runs through the same gate, with n
       const response = await handler(
         new Request("http://localhost:4200/api/actions", {
           method: "POST",
-          headers: { "content-type": "application/json", authorization: "Bearer guest-1" },
+          headers: {
+            "content-type": "application/json",
+            authorization: "Bearer guest-1",
+          },
           body: JSON.stringify({
             catalogId: "hotel",
             actionId: "rooms.book",
@@ -671,7 +716,11 @@ test("an action bound to an OpenAPI operation runs through the same gate, with n
     };
 
     const rejected = await press({});
-    assert.equal(rejected.ok, false, "an unapproved field is refused before anything is sent");
+    assert.equal(
+      rejected.ok,
+      false,
+      "an unapproved field is refused before anything is sent",
+    );
     assert.equal(rejected.code, "INVALID_INPUT");
     assert.deepEqual(upstreamCalls, []);
 
@@ -681,19 +730,84 @@ test("an action bound to an OpenAPI operation runs through the same gate, with n
     assert.equal(first.confirmation.purpose, "Book this room.");
     assert.deepEqual(upstreamCalls, [], "nothing is sent until the visitor confirms");
 
-    const second = await press({ ...pressBody, confirmationToken: first.confirmation.token });
-    assert.equal(second.ok, false, "the upstream answered with a field the review did not expose");
+    const second = await press({
+      ...pressBody,
+      confirmationToken: first.confirmation.token,
+    });
+    assert.equal(
+      second.ok,
+      false,
+      "the upstream answered with a field the review did not expose",
+    );
     assert.equal(second.code, "INVALID_RUNTIME_RESULT");
     assert.deepEqual(upstreamCalls, [
-      { method: "POST", url: "/rooms/r9/book", body: '{"nights":2}', auth: "Bearer guest-guest-1" },
+      {
+        method: "POST",
+        url: "/rooms/r9/book",
+        body: '{"nights":2}',
+        auth: "Bearer guest-guest-1",
+      },
     ]);
     // The refused press is audited too; only the confirmed one reached the upstream.
     assert.deepEqual(
       audited.map((event) => [event.outcome, event.failureCode]),
-      [["refused", "INVALID_INPUT"], ["failed", "INVALID_RUNTIME_RESULT"]],
+      [
+        ["refused", "INVALID_INPUT"],
+        ["failed", "INVALID_RUNTIME_RESULT"],
+      ],
     );
   } finally {
     delete process.env.HOTEL_TEST_TOKEN;
     await new Promise((resolve) => upstream.close(resolve));
   }
+});
+
+test("a host refusal with its own code reaches the visitor with the host's reason, and lists like any other", async () => {
+  const { press, audited } = await serverWith({
+    host: {
+      allowExecution: () => ({
+        allowed: false,
+        code: "STEP_NOT_REACHED",
+        reason: "Verify your email before confirming the draft.",
+      }),
+    },
+  });
+  const { status, body } = await press({}, { token: "t1" });
+  assert.equal(status, 200);
+  assert.equal(body.ok, false);
+  assert.equal(body.code, "STEP_NOT_REACHED");
+  assert.equal(body.reason, "Verify your email before confirming the draft.");
+  assert.equal(audited.at(-1).failureCode, "STEP_NOT_REACHED");
+});
+
+test("listActions reports each published action with its policy, binding and the components that run it", async () => {
+  const { server } = await serverWith();
+  const actions = server.listActions("setup");
+  const confirm = actions.find((action) => action.actionId === "draft.confirm");
+  assert.ok(confirm);
+  assert.equal(typeof confirm.purpose, "string");
+  assert.equal(confirm.policy.confirm, true);
+  assert.equal(confirm.bound, true);
+  assert.equal(confirm.inputSchema.type, "object");
+  assert.deepEqual(
+    confirm.runBy.map((entry) => [entry.componentId, entry.actionName]),
+    [["LawList", "continue"]],
+  );
+  assert.throws(() => server.listActions("nowhere"));
+
+  const route = VIEW_HTTP_ROUTES.find(
+    (candidate) => candidate.path === "/api/catalog/actions",
+  );
+  assert.deepEqual(route, {
+    method: "GET",
+    path: "/api/catalog/actions",
+    serverMethod: "listActions",
+    admin: true,
+  });
+
+  const unbound = await serverWith({ runtimes: [] });
+  assert.equal(
+    unbound.server.listActions("setup").every((action) => action.bound === false),
+    true,
+  );
 });

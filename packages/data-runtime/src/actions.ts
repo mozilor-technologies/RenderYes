@@ -19,6 +19,7 @@
  * that hook is a refusal: there is no configuration in which this package
  * changes state silently.
  */
+import { readVeto } from "./index.js";
 import {
   findAction,
   type ActionDescriptor,
@@ -174,15 +175,16 @@ export async function authorizeAction<Session>(
 
   // The host's last veto, with the same shape a read's has. `requestId` is
   // the action's own id here: there is no plan, so no request to name.
-  if (
-    input.host.allowExecution &&
-    !(await input.host.allowExecution({
-      session: input.session,
-      requestId: action.id,
-      capabilityId: action.id,
-    }))
-  ) {
-    return failure("RATE_LIMITED", "The action is temporarily rate limited", true);
+  if (input.host.allowExecution) {
+    const vetoed = readVeto(
+      await input.host.allowExecution({
+        session: input.session,
+        requestId: action.id,
+        capabilityId: action.id,
+      }),
+      { code: "RATE_LIMITED", message: "The action is temporarily rate limited" },
+    );
+    if (vetoed) return vetoed;
   }
 
   const validated = validateActionInput(input.catalog, action.id, input.input);

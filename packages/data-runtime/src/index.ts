@@ -444,9 +444,58 @@ export type ExecutionFailureCode =
 export interface ExecutionFailure {
   ok: false;
   error: {
-    code: ExecutionFailureCode;
+    /** One of this package's codes, or the host's own from an `ExecutionVeto`. */
+    code: ExecutionFailureCode | (string & {});
     message: string;
     retryable: boolean;
+    /**
+     * True when `code` and `message` are the host's, from `allowExecution`
+     * refusing with a code and reason. The reason was written for the
+     * visitor and may be shown; every other failure's message is for the
+     * operator.
+     */
+    host?: true;
+  };
+}
+
+/**
+ * What `allowExecution` may answer instead of a boolean. A refusal with a
+ * `code` names the host's own reason — a mission step not reached, a plan
+ * limit — and the visitor is told that instead of "rate limited". `reason`
+ * is shown to the visitor as written. A refusal with no code is the plain
+ * veto it always was: `RATE_LIMITED`, retryable.
+ */
+export type ExecutionVeto =
+  { allowed: true } | { allowed: false; code?: string; reason?: string };
+
+/** Reads a veto answer, boolean or shaped, into one refusal or none. */
+export function readVeto(
+  answer: boolean | ExecutionVeto,
+  fallback: { code: ExecutionFailureCode; message: string },
+): ExecutionFailure | undefined {
+  if (answer === true || (typeof answer === "object" && answer.allowed)) return undefined;
+  const refusal: { code?: string; reason?: string } = answer === false ? {} : answer;
+  const code =
+    typeof refusal.code === "string" && refusal.code.trim()
+      ? refusal.code.trim()
+      : undefined;
+  if (!code) {
+    return {
+      ok: false,
+      error: { code: fallback.code, message: fallback.message, retryable: true },
+    };
+  }
+  return {
+    ok: false,
+    error: {
+      code,
+      message:
+        typeof refusal.reason === "string" && refusal.reason.trim()
+          ? refusal.reason.trim()
+          : "The host declined this request.",
+      retryable: false,
+      host: true,
+    },
   };
 }
 
@@ -517,7 +566,7 @@ export interface TrustedExecutionHost<Session> {
     session: Session;
     requestId: string;
     capabilityId: string;
-  }): MaybePromise<boolean>;
+  }): MaybePromise<boolean | ExecutionVeto>;
   /**
    * Called once per capability execution, after it settles, with the outcome
    * and duration. The hook a host wires their own audit log or metrics to; it
@@ -1026,15 +1075,16 @@ async function executeTrusted<Session>(
     identity[key] = value;
   }
 
-  if (
-    input.host.allowExecution &&
-    !(await input.host.allowExecution({
-      session: input.session,
-      requestId: input.request.requestId,
-      capabilityId: capability.id,
-    }))
-  ) {
-    return failure("RATE_LIMITED", "The data request is temporarily rate limited", true);
+  if (input.host.allowExecution) {
+    const vetoed = readVeto(
+      await input.host.allowExecution({
+        session: input.session,
+        requestId: input.request.requestId,
+        capabilityId: capability.id,
+      }),
+      { code: "RATE_LIMITED", message: "The data request is temporarily rate limited" },
+    );
+    if (vetoed) return vetoed;
   }
 
   const preflight = validateCapabilityPreflight(

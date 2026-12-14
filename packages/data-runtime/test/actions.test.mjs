@@ -396,3 +396,29 @@ test("bindActionRuntimes keeps only declared actions and refuses a runtime filed
     /filed under "draft.confirm" declares actionId "draft.delete"/,
   );
 });
+
+test("the host's veto may carry its own code and reason, and a bare veto stays rate limited", async () => {
+  const { host, audited } = hostWith({
+    allowExecution: () => ({
+      allowed: false,
+      code: "STEP_NOT_REACHED",
+      reason: "Verify your email before confirming the draft.",
+    }),
+  });
+  const result = await run(bundle(), { host });
+  assert.equal(result.ok, false);
+  assert.equal(result.error.code, "STEP_NOT_REACHED");
+  assert.equal(result.error.message, "Verify your email before confirming the draft.");
+  assert.equal(result.error.retryable, false);
+  assert.equal(result.error.host, true);
+  assert.equal(audited.at(-1).failureCode, "STEP_NOT_REACHED");
+
+  const bare = hostWith({ allowExecution: () => ({ allowed: false }) });
+  const plain = await run(bundle(), { host: bare.host });
+  assert.equal(plain.error.code, "RATE_LIMITED");
+  assert.equal(plain.error.host, undefined);
+
+  const allowed = hostWith({ allowExecution: () => ({ allowed: true }) });
+  const ran = await run(bundle(), { host: allowed.host });
+  assert.equal(ran.ok, true);
+});

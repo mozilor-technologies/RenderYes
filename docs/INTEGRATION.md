@@ -781,17 +781,24 @@ const drafts = draftOpenApiActionSelections({
 });
 
 const inventory = createOpenApiCatalogInventory({
-  document, catalog, source, operations,
-  actions: [{ operationId: "bookRoom", actionId: "rooms.book", requiredSessionKeys: ["guestId"] }],
+  document,
+  catalog,
+  source,
+  operations,
+  actions: [
+    { operationId: "bookRoom", actionId: "rooms.book", requiredSessionKeys: ["guestId"] },
+  ],
 });
 const compiled = compileApprovedOpenApiCatalog(document, inventory, {
   ...decisions,
-  actions: [{
-    actionId: "rooms.book",
-    approvedVisitorParameters: ["roomId", "body.nights"],
-    approvedOutputFields: ["bookingId"],
-    policy: { authentication: "session", confirm: true },
-  }],
+  actions: [
+    {
+      actionId: "rooms.book",
+      approvedVisitorParameters: ["roomId", "body.nights"],
+      approvedOutputFields: ["bookingId"],
+      policy: { authentication: "session", confirm: true },
+    },
+  ],
 });
 await renderYesServer.publishReviewedCatalog({
   catalog: compiled.catalog,
@@ -831,7 +838,10 @@ published UI catalog wires this component and name to this action
 `authentication: "session"`, is signed in; every `requiredPermissions` entry
 holds; every `requiredSessionKeys` value resolves from the session — the input
 can never name one; the input matches the declared schema; the host's
-`allowExecution` does not veto. A `confirm: true` policy answers the first
+`allowExecution` does not veto — and a veto may answer
+`{ allowed: false, code: "STEP_NOT_REACHED", reason }` instead of `false`, in
+which case the visitor is told that code and reason rather than "rate
+limited". A `confirm: true` policy answers the first
 press with `status: "confirmation-required"` and a single-use token bound to
 this visitor (`resolveViewOwner` is required) and this exact input, valid for
 ten minutes; only the second press, carrying it, runs. Every run, refusal and

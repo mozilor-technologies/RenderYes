@@ -142,7 +142,9 @@ test("every model call is observed, including each repair attempt, under one tra
   const upstream = await startUpstream();
   try {
     const events = [];
-    const server = await serverWith(upstream.baseUrl, { onModelCall: (e) => events.push(e) });
+    const server = await serverWith(upstream.baseUrl, {
+      onModelCall: (e) => events.push(e),
+    });
     let call = 0;
     const result = await server.composeAgainstPublishedCatalogs({
       catalogId: "support-assist",
@@ -191,7 +193,9 @@ test("a host-supplied provider is traced too", async () => {
   const upstream = await startUpstream();
   try {
     const events = [];
-    const server = await serverWith(upstream.baseUrl, { onModelCall: (e) => events.push(e) });
+    const server = await serverWith(upstream.baseUrl, {
+      onModelCall: (e) => events.push(e),
+    });
     await server.composeAgainstPublishedCatalogs({
       catalogId: "support-assist",
       prompt: "show me reports",
@@ -225,9 +229,11 @@ test("prompts are withheld unless the host opts in", async () => {
       },
     });
 
-    await (await serverWith(upstream.baseUrl, {
-      onModelCall: (e) => off.push(e),
-    })).composeAgainstPublishedCatalogs({
+    await (
+      await serverWith(upstream.baseUrl, {
+        onModelCall: (e) => off.push(e),
+      })
+    ).composeAgainstPublishedCatalogs({
       catalogId: "support-assist",
       prompt: "a visitor's private question",
       request: {},
@@ -237,10 +243,12 @@ test("prompts are withheld unless the host opts in", async () => {
     assert.equal(off[0].systemPrompt, undefined);
     assert.equal(off[0].completion, undefined);
 
-    await (await serverWith(upstream.baseUrl, {
-      onModelCall: (e) => on.push(e),
-      captureModelPrompts: true,
-    })).composeAgainstPublishedCatalogs({
+    await (
+      await serverWith(upstream.baseUrl, {
+        onModelCall: (e) => on.push(e),
+        captureModelPrompts: true,
+      })
+    ).composeAgainstPublishedCatalogs({
       catalogId: "support-assist",
       prompt: "a visitor's private question",
       request: {},
@@ -258,7 +266,9 @@ test("a failing model call is traced with a redacted error, then still throws", 
   const upstream = await startUpstream();
   try {
     const events = [];
-    const server = await serverWith(upstream.baseUrl, { onModelCall: (e) => events.push(e) });
+    const server = await serverWith(upstream.baseUrl, {
+      onModelCall: (e) => events.push(e),
+    });
     const result = await server.composeAgainstPublishedCatalogs({
       catalogId: "support-assist",
       prompt: "show me reports",
@@ -412,4 +422,42 @@ test("an export failure is reported, never thrown at the caller", async () => {
   });
   await observer.flush();
   assert.equal(failures.length, 1);
+});
+
+test("a caller's trace id is used for the compose's model calls, and a malformed one is not", async () => {
+  // An agent turn that composes inside it wants one trace: the agent's.
+  const upstream = await startUpstream();
+  try {
+    const events = [];
+    const server = await serverWith(upstream.baseUrl, {
+      onModelCall: (e) => events.push(e),
+    });
+    const provider = () => ({
+      id: "scripted",
+      async generatePlan() {
+        return { modelId: "m", value: goodPlan, usage: { calls: 1 } };
+      },
+    });
+    const given = "0123456789abcdef0123456789abcdef";
+    await server.composeAgainstPublishedCatalogs({
+      catalogId: "support-assist",
+      prompt: "show me reports",
+      request: {},
+      createProvider: provider,
+      traceId: given,
+    });
+    assert.equal(events.at(-1).traceId, given);
+
+    await server.composeAgainstPublishedCatalogs({
+      catalogId: "support-assist",
+      prompt: "show me reports again",
+      request: {},
+      createProvider: provider,
+      traceId: "not-a-trace",
+    });
+    assert.notEqual(events.at(-1).traceId, "not-a-trace");
+    assert.equal(events.at(-1).traceId.length, 32);
+  } finally {
+    await upstream.close();
+  }
 });

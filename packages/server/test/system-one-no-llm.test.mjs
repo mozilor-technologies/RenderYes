@@ -346,12 +346,34 @@ const AnswererList = defineComponent({
   dataSlots: { rows: { accepts: [{ dataTypeId: "Answerer", shapes: ["collection"] }] } },
 });
 
+/** A card with no data whose press is wired to a registered action. */
+const DigestSignup = defineComponent({
+  id: "DigestSignup",
+  version: "1.0.0",
+  description: "A card offering the weekly digest.",
+  props: defineProps({ heading: field.string({ default: "Weekly digest" }) }),
+  renderer: { component: "DigestSignup", props: {} },
+  actions: {
+    subscribe: {
+      description: "Sign up for the weekly digest by email.",
+      runs: "pulse.digest.subscribe",
+    },
+  },
+});
+
 const site = defineSite({
   id: "pulse",
   name: "Pulse",
   version: "1.0.0",
   catalogId: "https://pulse.example.com/catalog.json",
-  components: [QuestionTable, TagBarChart, TagTable, CountCard, AnswererList],
+  components: [
+    QuestionTable,
+    TagBarChart,
+    TagTable,
+    CountCard,
+    AnswererList,
+    DigestSignup,
+  ],
   surfaces: [
     defineSurface({
       id: "main",
@@ -362,6 +384,7 @@ const site = defineSite({
         "TagTable",
         "CountCard",
         "AnswererList",
+        "DigestSignup",
       ],
       maxComponents: 4,
     }),
@@ -820,6 +843,60 @@ test("keepWarmMs pings the endpoint on a timer, never while a decision is in fli
       }),
     /keepWarmMs/,
   );
+});
+
+/* ------------------------------------------------------------ action cards */
+
+test("a change word that matches a registered action offers that component as a card instead of a refusal", async () => {
+  const decisions = scriptedDecisions({
+    ...DECISIONS,
+    "sign me up": { choice: "none", confidence: 0.9, inScope: 0.2 },
+    "subscribe me to the digest": { choice: "none", confidence: 0.9, inScope: 0.2 },
+  });
+  const provider = systemOne(decisions);
+
+  for (const prompt of ["sign me up", "subscribe me to the digest"]) {
+    const result = await compose(provider, prompt);
+    assert.equal(result.ok, true, result.ok ? "" : `${prompt}: ${result.reason}`);
+    assert.deepEqual(requestsOf(result.plan), [], "the card fetches nothing");
+    const [node] = nodesOf(result.plan);
+    assert.equal(node.componentId, "DigestSignup");
+    assert.equal(node.props.heading, "Weekly digest");
+    assert.equal(node.dataBindings, undefined);
+    const classified = provider.classified.at(-1);
+    assert.equal(classified.reason, "action-card");
+    assert.equal(classified.path, "fast");
+    assert.equal(classified.capabilityId, "none", "the model's own answer is kept");
+  }
+
+  // A change word no component is registered for is refused as before, even
+  // though the surface has an action card: the card answers its own action only.
+  const refused = await compose(provider, "delete python questions");
+  assert.equal(refused.ok, false);
+  assert.equal(provider.classified.at(-1).reason, "action-verb");
+
+  // A fallback does not take the card away: the language model cannot act either.
+  process.env.TEST_FALLBACK_KEY = "test";
+  try {
+    const llmCalls = [];
+    const withFallback = systemOne(decisions, {
+      fallback: {
+        id: "openai",
+        apiKeyEnv: "TEST_FALLBACK_KEY",
+        model: "gpt-test",
+        fetchImpl: async (url) => {
+          llmCalls.push(String(url));
+          return new Response("{}", { status: 500 });
+        },
+      },
+    });
+    const offered = await compose(withFallback, "sign me up");
+    assert.equal(offered.ok, true, offered.ok ? "" : offered.reason);
+    assert.equal(nodesOf(offered.plan)[0].componentId, "DigestSignup");
+    assert.deepEqual(llmCalls, [], "the language model was not asked");
+  } finally {
+    delete process.env.TEST_FALLBACK_KEY;
+  }
 });
 
 /* -------------------------------------------------------------- host rules */

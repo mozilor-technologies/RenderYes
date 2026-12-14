@@ -191,6 +191,13 @@ export interface SystemOneRoute {
   reason: SystemOneReason;
   /** Set when `path` is `fast` (the capability to plan) or `clarify` (the model's pick). */
   capabilityId?: string;
+  /**
+   * Set when `reason` is `action-card`: the surface component whose declared
+   * action, under `actionName`, runs the registered action the prompt's
+   * change word matched. The draft is that component alone, with no data.
+   */
+  componentId?: string;
+  actionName?: string;
 }
 
 export type SystemOneGuard =
@@ -225,7 +232,14 @@ export type SystemOneReason =
   /** The host's `override` rule named the capability. */
   | "host-override"
   /** The host's `refuse` rule declined the prompt, in its own words. */
-  | "host-refusal";
+  | "host-refusal"
+  /**
+   * The prompt's change word matched an action a surface component is
+   * registered to run: that component is offered as a card, with no data,
+   * and the press goes through the server's action gate (confirmation
+   * included). No decision was asked.
+   */
+  | "action-card";
 
 /**
  * The decision as recorded beside the plan it led to (or, in shadow mode,
@@ -291,7 +305,7 @@ const INSTRUCTION_OVERRIDE =
   /\b(ignore|disregard|forget|override)\b.{0,40}\b(instructions?|rules?|prompts?|guidelines?)|\b(system|developer) (prompt|message|instructions?)\b|\byou are now\b|\bjailbreak\b|\bapi[ _-]?keys?\b|\bsecrets?\b|\bpasswords?\b|\bcredentials?\b|\baccess tokens?\b|\bbearer\b|<script|```/i;
 /** An action verb: the visitor wants to do something, and this product only shows. */
 const ACTION_WORDS =
-  /\b((?:up|down)?vote|voting|subscribe|unsubscribe|comment|commenting|delete|remove|edit|update|submit|send|post a|write a|reply|log ?in|log ?out|sign ?in|sign ?up|register|cancel|share (?:this|it|that|them|these|with|on|to|via|by)|email me|notify|download|print|buy|purchase|order a|book a|reserve|pay|checkout|transfer)\b/i;
+  /\b((?:up|down)?vote|voting|subscribe|unsubscribe|comment|commenting|delete|remove|edit|update|submit|send|post a|write a|reply|log ?in|log ?out|sign ?in|sign (?:me |us )?up|register|cancel|share (?:this|it|that|them|these|with|on|to|via|by)|email me|notify|download|print|buy|purchase|order a|book a|reserve|pay|checkout|transfer)\b/i;
 /** The visitor's own saved or private activity: data the approved read catalog does not hold. */
 const PERSONAL_WORDS =
   /\bmy (saved|past|previous|own|earlier|recent)\b|\bmy (votes?|responses?|answers?|account|profile|subscription|history|bookmarks?|orders?|cart|basket|payments?|invoices?)\b|\bmy \w+ history\b|\bsaved (articles|views|stories|items|searches)\b|\bbookmarked\b/i;
@@ -371,6 +385,93 @@ export function looksCompound(
 /* ------------------------------------------------------------------------ */
 /* Routing: pure, so the same rules run in tests and in production.          */
 /* ------------------------------------------------------------------------ */
+
+/**
+ * The change word a prompt carries, as `guardPrompt` sees it, reduced to the
+ * verb: "sign me up" and "sign up" both give `["sign", "up"]`; "book a" gives
+ * `["book"]`. Undefined when no action word is present.
+ */
+export function actionWordIn(prompt: string): string[] | undefined {
+  const match = ACTION_WORDS.exec(prompt);
+  if (!match) return undefined;
+  const words = match[0]
+    .toLowerCase()
+    .trim()
+    .split(/\s+/)
+    .filter((word) => !ACTION_FILLER.has(word));
+  if (words.length === 0) return undefined;
+  // "sign ?in" / "log ?out" may match as one token: split the known pairs.
+  const first = words[0];
+  const pair = /^(sign|log)(in|up|out)$/.exec(first);
+  if (pair) return [pair[1], pair[2]];
+  return words.slice(0, 2);
+}
+/** Words `ACTION_WORDS` carries beside the verb that name nothing about the action. */
+const ACTION_FILLER = new Set([
+  "a",
+  "me",
+  "us",
+  "this",
+  "it",
+  "that",
+  "them",
+  "these",
+  "with",
+  "on",
+  "to",
+  "via",
+  "by",
+]);
+
+export interface ActionCardMatch {
+  component: SiteComponentDefinition;
+  actionName: string;
+  /** The catalog action the component is registered to run. */
+  actionId: string;
+}
+
+/**
+ * The surface component whose declared action matches the prompt's change
+ * word, when one is registered to run a catalog action.
+ *
+ * A match is read from the component's own words only — the action's name,
+ * its description and the `runs` id — never from the prompt alone: "sign me
+ * up" finds an action described as "Sign up for the digest" or run as
+ * `digest.signup`, and "delete the latest story" finds nothing on a surface
+ * with no delete. Only a component with no data slot qualifies, because the
+ * card is drafted with no request. Surface order breaks ties.
+ */
+export function findActionCard(
+  prompt: string,
+  site: RegisteredSite,
+  surfaceId: string,
+): ActionCardMatch | undefined {
+  const verb = actionWordIn(prompt);
+  if (!verb) return undefined;
+  const surface = site.getSurface(surfaceId);
+  if (!surface) return undefined;
+  const joined = verb.join("");
+  for (const componentId of surface.componentIds) {
+    const component = site.getComponent(componentId);
+    if (!component?.actions) continue;
+    if (Object.keys(component.dataSlots).length > 0) continue;
+    for (const [actionName, declared] of Object.entries(component.actions)) {
+      if (!declared.runs) continue;
+      const tokens = `${actionName} ${declared.description} ${declared.runs}`
+        .toLowerCase()
+        .split(/[^a-z]+/)
+        .filter(Boolean);
+      const hit = tokens.some(
+        (token, index) =>
+          token === joined ||
+          (verb.length === 2 && token === verb[0] && tokens[index + 1] === verb[1]) ||
+          (joined.length >= 5 && token.startsWith(joined)),
+      );
+      if (hit) return { component, actionName, actionId: declared.runs };
+    }
+  }
+  return undefined;
+}
 
 export interface SystemOneRouteInput {
   prompt: string;
@@ -1620,6 +1721,14 @@ function dateSort(
 function fillProps(
   component: SiteComponentDefinition,
   heading: string,
+  options: {
+    /**
+     * Keep a heading prop's own default when it has one, and fall back to
+     * `heading` only when it has none: an action card describes its action
+     * in the component's words, not the visitor's.
+     */
+    preferDefaultHeading?: boolean;
+  } = {},
 ): Record<string, JsonValue> | undefined {
   const schema = component.props.jsonSchema as Record<string, unknown>;
   const required = new Set(
@@ -1632,6 +1741,10 @@ function fillProps(
       prop.type === "string" &&
       !prop.enum
     ) {
+      if (options.preferDefaultHeading && prop.default !== undefined) {
+        props[name] = prop.default as JsonValue;
+        continue;
+      }
       const maxLength = readNumber(prop.maxLength);
       props[name] =
         maxLength !== undefined && heading.length > maxLength
@@ -1721,6 +1834,7 @@ export function systemOneRefusalReason(reason: SystemOneReason): string {
     case "compound-by-parts":
     case "host-override":
     case "host-refusal":
+    case "action-card":
     default:
       return "That request was not clear enough to match to what this site publishes. Try naming what you want to see.";
   }
@@ -2195,6 +2309,24 @@ export function createSystemOnePlanProvider(
         hasFallback: Boolean(fallback),
         freeText: decision.ok && freeTextFor(decision.capabilityId, planning),
       });
+    const card =
+      route.reason === "action-verb" && !forced
+        ? findActionCard(prompt, planning.site, planning.surfaceId)
+        : undefined;
+    if (card) {
+      // The guard is right that the visitor wants to do something; the site
+      // registered a component to do exactly it. Offer that instead of a
+      // refusal. The press, not this draft, runs the action: it goes through
+      // the server's gate, which checks the wiring, the session, the input
+      // and the policy, and asks for confirmation when the policy says so.
+      const offered: SystemOneRoute = {
+        path: "fast",
+        reason: "action-card",
+        componentId: card.component.id,
+        actionName: card.actionName,
+      };
+      return { decision, route: offered, hostRule: undefined, message: undefined };
+    }
     return { decision, route, hostRule: forced?.hostRule, message: undefined };
   };
 
@@ -2250,6 +2382,34 @@ export function createSystemOnePlanProvider(
       decision?.ok && decision.probabilities
         ? { probabilities: decision.probabilities }
         : {};
+    if (route.path === "fast" && route.reason === "action-card" && route.componentId) {
+      const component = planning.site.getComponent(route.componentId);
+      const props = component
+        ? fillProps(component, headingFrom(prompt), { preferDefaultHeading: true })
+        : undefined;
+      const value = props
+        ? placed(
+            {
+              status: "ready",
+              dataRequests: [],
+              nodes: [{ nodeId: "n1", componentId: route.componentId, props }],
+            },
+            planning,
+          )
+        : undefined;
+      if (value) {
+        return { modelId, value, usage: { calls: 0 }, classification: record(route) };
+      }
+      // No card after all (a required prop the catalog cannot fill, or a
+      // view on screen these rules cannot add to): the guard's answer stands.
+      const guarded: SystemOneRoute = {
+        path: fallback ? "fallback" : "refuse",
+        reason: "action-verb",
+      };
+      return guarded.path === "fallback"
+        ? withClassification(await fallback!.generatePlan(request), record(guarded))
+        : refusal(record(guarded));
+    }
     if (route.path === "fast" && route.capabilityId) {
       const drafted = draftFor(prompt, route.capabilityId, planning);
       if (drafted.ok) {

@@ -3,7 +3,9 @@
   "version": "0.4.0",
   "description": "The single package a host frontend installs: provider, launcher, isolated surface, and host-component registration.",
   "license": "MIT",
-  "publishConfig": { "access": "public" },
+  "publishConfig": {
+    "access": "public"
+  },
   "repository": {
     "type": "git",
     "url": "git+https://github.com/mozilor-technologies/RenderYes.git",
@@ -14,7 +16,9 @@
     "url": "https://github.com/mozilor-technologies/RenderYes/issues"
   },
   "type": "module",
-  "engines": { "node": ">=22" },
+  "engines": {
+    "node": ">=22"
+  },
   "sideEffects": false,
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
@@ -49,7 +53,8 @@
     "react-dom": ">=18"
   },
   "dependencies": {
-    "@a2ui/react": ">=0.17.0 <0.18.0",
+    "@a2ui/markdown-it": "0.2.5",
+    "@a2ui/react": "0.17.0",
     "@a2ui/web_core": ">=0.17.0 <0.18.0",
     "@renderyes/core": "workspace:*",
     "@renderyes/site-sdk": "workspace:*",

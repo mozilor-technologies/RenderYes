@@ -1,5 +1,38 @@
 # @renderyes/core
 
+## 0.4.0
+
+### Minor Changes
+
+- 3a394e1: One request's rows can feed the next request's filter, in code. A filter
+  condition may say `valuesFrom: { requestId, field }` with `in` or `not-in`
+  instead of a `value`; the planning contract offers it, plan validation
+  refuses a reference to a missing request or a cycle, and the executor runs
+  requests in waves, substituting the distinct values from the source rows
+  before the dependent request runs. "Orders for the customers in region X"
+  is two requests and the model never sees an id. A source that failed fails
+  the dependent with `CHAIN_INPUT_FAILED`; more than
+  `DataExecutorOptions.maxChainedValues` distinct values (200 by default) is
+  `CHAIN_TOO_WIDE`; an incomplete source marks the dependent `truncated`; no
+  matching values settles as an empty result with no upstream call.
+
+### Patch Changes
+
+- 46291e3: A compose that produced no view says why as a code and a need. Every
+  `ok: false` result, the `RUN_ERROR` event and a `data-unavailable`
+  `RUN_FINISHED` carry `unanswered: { code, needs }`: one of
+  `NO_SOURCE_FOR_FIELD`, `FILTER_NOT_SUPPORTED`, `AGGREGATE_NOT_SUPPORTED`,
+  `RESULT_INCOMPLETE`, `CHAIN_TOO_WIDE`, `VALUE_UNKNOWN`,
+  `AUTHENTICATION_REQUIRED`, `PERMISSION_DENIED`, `ACTION_NOT_VIEW`,
+  `OUT_OF_SCOPE`, `UPSTREAM_UNAVAILABLE`, `PLANNER_UNAVAILABLE`,
+  `NEEDS_ANSWER`, with one sentence naming what would have to change. Read
+  from the validator's issues, the executor's codes and the classifier's own
+  reason, never from the prose. `explainUnanswered` is exported. The same
+  entry goes to the owner's log: `listUnanswered(catalogId?)` and admin
+  `GET /api/unanswered`, configured by `unansweredLog` (in memory, 500
+  entries, prompts kept only with `keepPrompts`, `onEntry` for a host's own
+  store).
+
 ## 0.3.0
 
 ### Minor Changes

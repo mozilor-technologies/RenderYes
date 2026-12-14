@@ -98,6 +98,7 @@ type RoutedMethod =
   | "publishReviewedCatalog"
   | "listPublishedCatalogs"
   | "listActions"
+  | "listUnanswered"
   | "publishUiCatalog"
   | "listPublishedSites"
   | "listPlanProviders"
@@ -211,6 +212,9 @@ export const VIEW_HTTP_ROUTES: readonly ViewHttpRoute[] = Object.freeze([
     serverMethod: "listActions",
     admin: true,
   },
+  // Operator-side: the questions visitors asked that produced no view, with
+  // the code and what each would need. Prompts only when the host opted in.
+  { method: "GET", path: "/api/unanswered", serverMethod: "listUnanswered", admin: true },
   // Lifecycle. Publishing was the only operation a registry had, so a catalog
   // published by mistake could be replaced and never removed, and the retained
   // snapshots the file store had been writing all along could not be read by
@@ -864,6 +868,12 @@ async function dispatch<Session>(
 
     case "listPublishedCatalogs":
       return { ok: true, catalogs: server.listPublishedCatalogs() };
+
+    case "listUnanswered":
+      return {
+        ok: true,
+        unanswered: server.listUnanswered(url.searchParams.get("catalogId") ?? undefined),
+      };
 
     case "listActions":
       return {

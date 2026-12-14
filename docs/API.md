@@ -118,6 +118,12 @@ Visitor routes are called by `@renderyes/react`; admin routes are gated by
   visitor is told the reason as written, and the audit line carries the code.
   `composeAgainstPublishedCatalogs` takes a `traceId` to record its model calls
   under the caller's trace.
+- Every `ok: false` compose carries `unanswered: { code, needs }`, a code from a
+  fixed list and what would have to change, read from the failure's parts
+  rather than its prose. `unansweredLog` configures the owner's log of such
+  questions (`listUnanswered(catalogId?)`, admin `GET /api/unanswered`):
+  in-memory, prompts kept only with `keepPrompts`, `onEntry` for a host's own
+  store.
 - `catalogStore` persists published catalogs. Call
   `restorePublishedCatalogs()` once before accepting requests.
 - `allowCompose`, `planDeadlineMs`, `composeDeadlineMs`, `maxPromptLength` and

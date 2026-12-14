@@ -159,6 +159,21 @@ import {
   type ModelCallEvent,
   type ModelCallObserver,
 } from "./observability.js";
+import {
+  createUnansweredLog,
+  explainUnanswered,
+  type UnansweredCode,
+  type UnansweredEntry,
+  type UnansweredLogConfig,
+  type UnansweredReason,
+} from "./unanswered.js";
+export {
+  explainUnanswered,
+  type UnansweredCode,
+  type UnansweredEntry,
+  type UnansweredLogConfig,
+  type UnansweredReason,
+};
 
 export { createMemoryViewStore, type SavedView, type ViewStore } from "./views.js";
 export {
@@ -639,6 +654,13 @@ export interface ViewServerConfig<Session> {
     message: string;
     retryable?: boolean;
   }) => string;
+  /**
+   * The owner's log of questions that produced no view: each with its code and
+   * what it would need (`listUnanswered`, admin `GET /api/unanswered`). Kept
+   * in memory, 500 entries by default; `onEntry` receives each for a host's
+   * own store. Prompts are kept only with `keepPrompts: true`.
+   */
+  unansweredLog?: UnansweredLogConfig;
   /**
    * Where published catalogs are recorded so a restart can replay them. Omit and
    * the registries are purely in-memory, as they always were.
@@ -1293,6 +1315,12 @@ export type ComposeResult =
       input?: ClarificationInput;
       issues: DataPlanIssue[];
       /**
+       * Why the question could not be answered, as a code and what it would
+       * take: for code that tells the visitor so and offers alternatives, and
+       * for the owner's log of unanswered questions (`listUnanswered`).
+       */
+      unanswered?: UnansweredReason;
+      /**
        * Set when a failed *revision* fell back to the view the visitor already
        * had. `messages` then render that prior view, and `planId` names it.
        *
@@ -1871,6 +1899,11 @@ export interface ViewServer<Session> {
    * does. Input schemas are included, so this is an operator-side call.
    */
   listActions(catalogId: string): PublishedActionSummary[];
+  /**
+   * The questions that produced no view, newest last, with the code and what
+   * each would need. All catalogs, or one. See `ViewServerConfig.unansweredLog`.
+   */
+  listUnanswered(catalogId?: string): UnansweredEntry[];
   getCoverageReport(catalogId: string): CoverageReport;
   /**
    * Everything this server can verify about an install without calling a
@@ -2142,6 +2175,7 @@ const VIEW_SERVER_CONFIG_KEYS: ReadonlySet<string> = new Set([
   "viewStore",
   "resolveViewOwner",
   "formatVisitorError",
+  "unansweredLog",
   "catalogStore",
   "actionRuntimes",
   "actionConfirmations",
@@ -2180,6 +2214,10 @@ export function createViewServer<Session>(
   const extractFromPrompt = promptExtractor(config.promptExtraction);
   const store = createCapabilityCatalogStore();
   const uiStore = createSiteCatalogStore();
+  const unansweredLog = createUnansweredLog(config.unansweredLog);
+  function listUnanswered(catalogId?: string): UnansweredEntry[] {
+    return unansweredLog.list(catalogId);
+  }
 
   /**
    * Whether anything has published or replayed into the registries yet.
@@ -3929,6 +3967,8 @@ export function createViewServer<Session>(
     // plan came from the degraded path looked identical to one where none did.
     let constrainedDecoding: boolean | undefined;
     let repairCount: number | undefined;
+    /** The System One decision behind the last attempt, for the refusal's code. */
+    let lastClassification: SystemOneClassification | undefined;
     // One id for the whole compose, so every repair attempt lands in the same
     // trace rather than looking like unrelated traffic.
     const composeTraceId =
@@ -4067,6 +4107,7 @@ export function createViewServer<Session>(
           if (result.constrainedDecoding !== undefined) {
             constrainedDecoding = result.constrainedDecoding;
           }
+          if (result.classification) lastClassification = result.classification;
           return result;
         },
       };
@@ -4155,10 +4196,27 @@ export function createViewServer<Session>(
             : {};
         if (!planned.fallbackPlan) {
           reportMetrics(planned.kind as ComposeMetrics["outcome"], 0, 0);
+          const unanswered = explainUnanswered({
+            kind: planned.kind,
+            reason: planned.reason,
+            issues: planned.issues,
+            classification: lastClassification,
+          });
+          await unansweredLog.record({
+            at: new Date().toISOString(),
+            catalogId,
+            surfaceId: resolvedSurfaceId as string,
+            kind: planned.kind,
+            code: unanswered.code,
+            needs: unanswered.needs,
+            reason: planned.reason,
+            prompt,
+          });
           event("RUN_ERROR", {
             kind: planned.kind,
             reason: planned.reason,
             issues: planned.issues,
+            unanswered,
             ...(asked.question ? { question: asked.question } : {}),
             ...(asked.options ? { options: [...asked.options] } : {}),
             ...(asked.candidates ? { candidates: [...asked.candidates] } : {}),
@@ -4169,6 +4227,7 @@ export function createViewServer<Session>(
             kind: planned.kind,
             reason: planned.reason,
             issues: planned.issues,
+            unanswered,
             ...asked,
           };
         }
@@ -4426,18 +4485,35 @@ export function createViewServer<Session>(
       // visitor can be shown, and the host needs the envelope to say what the
       // reader already knows.
       const reason = firstRequestError(requests);
+      const unanswered = explainUnanswered({
+        kind: "data-unavailable",
+        reason,
+        requests,
+      });
+      await unansweredLog.record({
+        at: new Date().toISOString(),
+        catalogId,
+        surfaceId: resolvedSurfaceId as string,
+        kind: "data-unavailable",
+        code: unanswered.code,
+        needs: unanswered.needs,
+        reason,
+        prompt,
+      });
       event("RUN_FINISHED", {
         planId: plan.planId,
         cached,
         kind: "data-unavailable",
         reason,
         issues: [],
+        unanswered,
       });
       return {
         ok: false,
         kind: "data-unavailable",
         reason,
         issues: [],
+        unanswered,
         planId: plan.planId,
         requests,
         messages,
@@ -5492,6 +5568,7 @@ export function createViewServer<Session>(
   return {
     runAction,
     listActions,
+    listUnanswered,
     classifyOperations,
     suggestSemanticTypes,
     proposeFieldSelection,

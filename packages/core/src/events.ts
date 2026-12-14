@@ -89,7 +89,6 @@ export interface ClarificationCandidate {
   label: string;
 }
 
-
 export type ComposeEvent =
   | (ComposeEventBase & {
       type: "RUN_STARTED";
@@ -147,6 +146,8 @@ export type ComposeEvent =
       kind: string;
       reason: string;
       issues?: unknown[];
+      /** Why the question could not be answered, as a code and what it would take. */
+      unanswered?: { code: string; needs: string };
       /**
        * Present when `kind` is `"needs-clarification"`: the planner is asking
        * the visitor something rather than guessing between two answers the
@@ -194,6 +195,8 @@ export type ComposeEvent =
       kind?: string;
       reason?: string;
       issues?: unknown[];
+      /** On `data-unavailable`: why, as a code and what it would take. */
+      unanswered?: { code: string; needs: string };
       /**
        * A *revision* that produced a question. The previous view is still on
        * screen — that is what `fellBack` means — and the visitor can answer or

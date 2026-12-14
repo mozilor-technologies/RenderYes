@@ -165,6 +165,7 @@ import {
   buildModelRead,
   modelReadLimits,
   modelReadableFields,
+  sensitiveFieldsNamedIn,
   type ModelReadResult,
   type ModelReadableSummary,
 } from "./model-read.js";
@@ -5530,6 +5531,12 @@ export function createViewServer<Session>(
     if (!dataType) {
       return refused("NOT_MODEL_READABLE", "This data has no declared fields to read.");
     }
+    if (sensitiveFieldsNamedIn(dataType, payload.query).length > 0) {
+      return refused(
+        "SENSITIVE_FIELD_IN_QUERY",
+        "A field the owner marked sensitive cannot be filtered, sorted, grouped or counted for a model.",
+      );
+    }
     const params = payload.params ?? {};
     // Identity comes from the session, never from the caller. The executor
     // would inject the session's value regardless; refusing here makes the
@@ -5568,6 +5575,7 @@ export function createViewServer<Session>(
       catalogId,
       capability,
       dataType,
+      ...(payload.query ? { query: payload.query } : {}),
       data: result.data,
       sourceTruncated: result.provenance.truncated === true,
       sourceIds: result.provenance.sources.map((source) => source.sourceId),

@@ -948,6 +948,12 @@ What the model receives is decided by code:
   exactly as in a compose, and a `params` key naming a session key is refused
   (`IDENTITY_IN_PARAMS`). The executor's usual gates apply — authentication,
   permissions, the host veto, params and query validation.
+- No query that filters, sorts, groups, counts or projects a `sensitive` field
+  (`SENSITIVE_FIELD_IN_QUERY`), even if the field is listed as filterable. A
+  grouped or aggregated query is handed to the model as its group keys and one
+  column per aggregate, computed by code: ask for
+  `{ groupBy: ["category"], aggregates: [{ op: "count", as: "cookies" }] }` and
+  the model gets the counts instead of working them out.
 - At most `maximumRows` rows (default 20) and `maximumCharacters` characters
   (default 8,000); `truncated` says when the caps or the source cut it short.
 - As `modelText`: one quoted block, preceded by a line telling the model it is
@@ -957,7 +963,11 @@ A capability without `modelReadable` answers `NOT_MODEL_READABLE`, and so does
 an unknown id. `listModelReadable(catalogId)` lists what may be read, with the
 fields and caps, for describing it to a model as a tool. `checkGroundedNumbers`
 is a heuristic: it flags any number in the explanation that no row value
-accounts for, including figures the model derived.
+accounts for, including figures the model derived. It cannot tell a right
+number from a wrong one that is also in the rows — "which lasts longest?" can
+be answered with a real but smaller value — so answer superlatives and totals
+with a query (`sort` plus `limit: 1`, or an aggregate) and let the model only
+phrase the result.
 
 Turning a capability model-readable sends that visitor's rows to your model
 provider. Check its retention and training terms and say so in your privacy

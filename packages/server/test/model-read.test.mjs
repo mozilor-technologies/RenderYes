@@ -95,7 +95,13 @@ function catalog({ cookiesReadable = { maximumRows: 10 }, lawsReadable = {} } = 
         output: { dataTypeId: "Cookie", shape: "collection" },
         requiredSessionKeys: ["accountId"],
         sourceIds: ["api"],
-        supports: { filterFields: ["category"], sortFields: ["name"] },
+        // visitorIp is listed as filterable on purpose: a sensitive mark must win over it.
+        supports: {
+          filterFields: ["category", "visitorIp"],
+          sortFields: ["name"],
+          groupFields: ["category"],
+          aggregates: ["count"],
+        },
         policy: {
           authentication: "session",
           ...(cookiesReadable ? { modelReadable: cookiesReadable } : {}),
@@ -355,6 +361,51 @@ test("a query narrows what the model reads, through the same validation as a com
   }
 });
 
+test("a breakdown computed by code reaches the model as its group keys and counts", async () => {
+  const { upstream, read } = await fixture();
+  try {
+    const result = await read("cookies.list", "acct1", {
+      query: { groupBy: ["category"], aggregates: [{ op: "count", as: "cookies" }] },
+    });
+    assert.equal(result.ok, true, result.ok ? "" : result.reason);
+    assert.deepEqual(result.rows, [
+      { category: "analytics", cookies: 1 },
+      { category: "advertisement", cookies: 1 },
+      { category: "uncategorised", cookies: 1 },
+    ]);
+    assert.deepEqual(
+      result.fields.map((field) => [field.path, field.label]),
+      [
+        ["category", "Category"],
+        ["cookies", "Count"],
+      ],
+    );
+  } finally {
+    await upstream.close();
+  }
+});
+
+test("a sensitive field cannot be filtered, sorted, grouped or counted for a model, even when listed as filterable", async () => {
+  const { upstream, read } = await fixture();
+  try {
+    const probes = [
+      { filter: { combine: "all", conditions: [{ field: "visitorIp", operator: "eq", value: "10.0.0.1" }] } },
+      { filter: { combine: "any", conditions: [{ combine: "all", conditions: [{ field: "visitorIp", operator: "eq", value: "x" }] }] } },
+      { sort: [{ field: "visitorIp", direction: "asc" }] },
+      { groupBy: ["visitorIp"], aggregates: [{ op: "count", as: "n" }] },
+      { project: ["name", "visitorIp"] },
+    ];
+    for (const query of probes) {
+      const result = await read("cookies.list", "acct1", { query });
+      assert.equal(result.ok, false, JSON.stringify(query));
+      assert.equal(result.code, "SENSITIVE_FIELD_IN_QUERY", JSON.stringify(query));
+    }
+    assert.deepEqual(upstream.fetched, [], "none of them reached the upstream");
+  } finally {
+    await upstream.close();
+  }
+});
+
 test("a catalog that never mentions the new keys is the catalog it always was", () => {
   const plain = catalog({ cookiesReadable: null, lawsReadable: null });
   for (const dataType of plain.dataTypes) {
@@ -387,6 +438,11 @@ test("checkGroundedNumbers catches an invented figure and accepts the rows' own"
     grounded: true,
     unsupported: [],
   });
+  assert.deepEqual(
+    checkGroundedNumbers("Checked on 2026-11-09: 2 categories.", [{ checked_at: "2026-11-09" }, {}]),
+    { grounded: true, unsupported: [] },
+    "the hyphens of a date are not minus signs",
+  );
   const invented = checkGroundedNumbers("Consent fell by 40% to 1,290 visitors.", rows);
   assert.equal(invented.grounded, false);
   assert.deepEqual(invented.unsupported, ["40%", "1,290"], "a derived sum is not a row value");

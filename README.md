@@ -18,10 +18,12 @@ rendered. Nothing composed that you did not approve field by field.
                                                     your auth, your rows
 ```
 
-The model chooses _what to show_. It never sees a row, never holds a
-credential, and never sets an identity parameter — those are declared in your
-catalog and injected server-side. The blast radius of a bad generation is a
-layout you can undo, not data you can't un-leak.
+The model chooses _what to show_. It never holds a credential and never sets an
+identity parameter — those are declared in your catalog and injected
+server-side — and it sees no row unless you mark that capability model-readable,
+and then only the signed-in visitor's own approved, non-sensitive fields. The
+blast radius of a bad generation is a layout you can undo, not data you can't
+un-leak.
 
 ## Demo
 

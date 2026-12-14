@@ -16,6 +16,7 @@ import type {
   DataTypeDescriptor,
   FieldDescriptor,
 } from "@renderyes/capability-catalog";
+import type { QuerySpec } from "@renderyes/core";
 
 /** Rows a model is shown when the owner set no `maximumRows` of their own. */
 export const DEFAULT_MODEL_READ_ROWS = 20;
@@ -93,6 +94,68 @@ export function modelReadableFields(dataType: DataTypeDescriptor): ModelReadable
       ...(field.currency !== undefined ? { currency: field.currency } : {}),
       ...(field.description !== undefined ? { description: field.description } : {}),
     }));
+}
+
+/**
+ * Every field a query names — in a filter, at any depth, a sort, a grouping,
+ * an aggregate or a projection. A sensitive field named anywhere here could be
+ * read back indirectly (a count of rows whose IP is x), so naming one refuses
+ * the read, whether or not the owner also listed it as filterable.
+ */
+export function fieldsNamedIn(query: QuerySpec | undefined): string[] {
+  if (!query) return [];
+  const named = new Set<string>();
+  const walk = (node: unknown): void => {
+    if (node === null || typeof node !== "object") return;
+    const entry = node as { field?: unknown; conditions?: unknown };
+    if (typeof entry.field === "string") named.add(entry.field);
+    if (Array.isArray(entry.conditions)) entry.conditions.forEach(walk);
+  };
+  walk(query.filter);
+  for (const sort of query.sort ?? []) named.add(sort.field);
+  for (const field of query.groupBy ?? []) named.add(field);
+  for (const aggregate of query.aggregates ?? []) {
+    if (aggregate.field) named.add(aggregate.field);
+  }
+  for (const field of query.project ?? []) named.add(field);
+  return [...named];
+}
+
+export function sensitiveFieldsNamedIn(
+  dataType: DataTypeDescriptor,
+  query: QuerySpec | undefined,
+): string[] {
+  return fieldsNamedIn(query).filter((field) => dataType.fields[field]?.sensitive === true);
+}
+
+/**
+ * The columns a model may see for this query. A plain read: the declared,
+ * non-sensitive fields. A grouped or aggregated read: its group keys and one
+ * column per aggregate, computed by code over fields already checked by
+ * `sensitiveFieldsNamedIn` — the numbers a model would otherwise be tempted to
+ * work out itself.
+ */
+export function modelReadableColumns(
+  dataType: DataTypeDescriptor,
+  query: QuerySpec | undefined,
+): ModelReadableField[] {
+  const declared = modelReadableFields(dataType);
+  if (!query?.groupBy?.length && !query?.aggregates?.length) return declared;
+  const byPath = new Map(declared.map((field) => [field.path, field]));
+  const keys = (query.groupBy ?? []).flatMap((path) => {
+    const field = byPath.get(path);
+    return field ? [field] : [];
+  });
+  const computed = (query.aggregates ?? []).map((aggregate) => {
+    const of = aggregate.field ? (byPath.get(aggregate.field)?.label ?? aggregate.field) : "rows";
+    return {
+      path: aggregate.as,
+      label: aggregate.op === "count" ? "Count" : `${aggregate.op[0]!.toUpperCase()}${aggregate.op.slice(1)} of ${of}`,
+      semanticType: "quantity" as const,
+      description: `Computed by code: ${aggregate.op}${aggregate.field ? ` of ${aggregate.field}` : ""}.`,
+    };
+  });
+  return [...keys, ...computed];
 }
 
 export function modelReadLimits(capability: CapabilityDescriptor): {
@@ -182,12 +245,13 @@ export function buildModelRead(input: {
   catalogId: string;
   capability: CapabilityDescriptor;
   dataType: DataTypeDescriptor;
+  query?: QuerySpec;
   data: unknown;
   sourceTruncated: boolean;
   sourceIds: readonly string[];
   fetchedAt: string;
 }): ModelReadSuccess {
-  const fields = modelReadableFields(input.dataType);
+  const fields = modelReadableColumns(input.dataType, input.query);
   const { maximumRows, maximumCharacters } = modelReadLimits(input.capability);
   const all = rowsOf(input.data);
   const rows: Record<string, unknown>[] = [];
@@ -240,7 +304,9 @@ export interface GroundedNumbersResult {
   unsupported: string[];
 }
 
-const NUMBER_IN_TEXT = /-?\d[\d,]*(?:\.\d+)?%?/g;
+// A minus sign only where nothing alphanumeric precedes it, so the hyphens in
+// "2026-11-09" or "item-3" are not read as negative numbers.
+const NUMBER_IN_TEXT = /(?<![\p{L}\p{N}])-?\d[\d,]*(?:\.\d+)?%?|\d[\d,]*(?:\.\d+)?%?/gu;
 
 /**
  * Whether every number an explanation states appears in the rows it was given.

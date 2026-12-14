@@ -251,8 +251,8 @@ them to.
 Until this decision the model only planned: it chose what to fetch and which component shows it, and
 never saw a row. That kept it out of every privacy question, and it also meant the runtime could show a
 result but never explain one. A user who asks "why did my consent rate drop last week?" got a chart and
-no answer. The 11 December direction (RenderYes as a harness for the website's user) asks for the
-answer, and the lead approved the shape below.
+no answer. A runtime that helps a user finish a task has to be able to answer that, so the shape
+below lets it, within limits code enforces.
 
 **What changed.** An owner may mark a capability **model-readable**. For that capability only, the server
 may hand the model the rows a request returned, so the model can explain them in words. It is off by
@@ -267,6 +267,9 @@ default, decided per capability (per resource) in the catalog review, never by a
 - Never a field marked `sensitive: true` (visitor IPs, emails, tokens, anything the owner flags). Code
   removes them before the model sees anything, and the review suggests the flag for fields that look like
   emails, IP addresses or secrets.
+- Never a query that filters, sorts, groups or counts by a `sensitive` field, which could read it back
+  indirectly. Counts and other aggregates the query asks for are computed by code, over approved
+  fields, so the model is handed figures rather than left to work them out.
 - Never more than a capped number of rows and characters per request, set by the owner.
 - Always as quoted data, in an envelope that says it is untrusted content. Text inside a record is never
   read as an instruction to the runtime, the same rule as pasted text.

@@ -1,9 +1,23 @@
 import { A2uiSurface } from "@a2ui/react/v0_9";
-import { MessageProcessor, type A2uiMessage } from "@a2ui/web_core/v0_9";
-import { Component, useMemo, type ErrorInfo, type ReactNode } from "react";
+import {
+  MessageProcessor,
+  type A2uiMessage,
+  type Catalog,
+  type SurfaceModel,
+} from "@a2ui/web_core/v0_9";
+import {
+  Component,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ErrorInfo,
+  type ReactNode,
+} from "react";
 import {
   SurfaceActionContext,
   useActionListener,
+  type ViewAction,
   type ViewActionListener,
 } from "./actions.js";
 import { RenderBoundary } from "./isolated-view.js";
@@ -55,6 +69,119 @@ export class SurfaceErrorBoundary extends Component<
     }
     return this.props.children;
   }
+}
+
+/** What one view's message processor yields: the surfaces it holds, or why it could not read them. */
+export interface LiveSurfaces {
+  surfaces: SurfaceModel<never>[];
+  processError: string | null;
+}
+
+interface LiveProcessor {
+  processor: MessageProcessor;
+  catalog: Catalog<never>;
+  listener: (action: ViewAction) => Promise<void>;
+}
+
+/**
+ * One message processor per view, fed each message set in place.
+ *
+ * `messages` is fully replaced (not appended to) on every `/api/compose`
+ * response — see `submit()` in use-compose.ts — so each set starts from its
+ * own `createSurface`. Before A2UI 0.11 this hook's predecessor built a new
+ * processor per set, and React reconciled the old and new trees so a panel's
+ * local state survived. The 0.11+ renderer keys every node by an instance id
+ * the surface assigns, so a new surface is a remount: a refined table loses
+ * its sort, a counter resets. Hence one processor for the view's life, and
+ * each later set applied to it as an update: its `createSurface` for a
+ * surface the processor already holds is skipped (it would throw `Surface
+ * main already exists`), and its `updateComponents` and `updateDataModel` —
+ * the compiled data model is always written whole at `/` — replace what is
+ * on screen. Components a later set no longer references stay in the model,
+ * unreachable from the root, until the processor goes.
+ *
+ * A new catalog or listener is a new processor: both are bound at
+ * construction. The listener is stable for the component's lifetime (see
+ * `useActionListener`) and the provider keeps the catalog while the
+ * registrations are the same, so a host's re-render never rebuilds the
+ * processor. Derived in `useMemo` rather than state so an unstable
+ * `messages` reference (a fresh array literal each render) costs a no-op
+ * update and nothing worse. Processing is caught rather than allowed to
+ * throw out of render, because an error boundary cannot catch what the
+ * component itself throws while rendering; a malformed stream is reported
+ * to the host, not a reason to unmount the page.
+ */
+export function useLiveSurfaces(
+  catalog: Catalog<never>,
+  messages: readonly A2uiMessage[],
+  listener: (action: ViewAction) => Promise<void>,
+  enabled = true,
+): LiveSurfaces {
+  const live = useRef<LiveProcessor | null>(null);
+  // Bumped when the effect below finds the processor gone while the view is
+  // still mounted: React StrictMode runs mount, cleanup, mount in
+  // development, and the cleanup disposed the processor the memo built. A
+  // disposed surface renders nothing, with no error, which is how a card
+  // vanished from a dev build while every test passed.
+  const [generation, setGeneration] = useState(0);
+  const result = useMemo<LiveSurfaces>(() => {
+    if (!enabled || messages.length === 0) {
+      live.current?.processor.dispose();
+      live.current = null;
+      return { surfaces: [], processError: null };
+    }
+    try {
+      const current = live.current;
+      if (current && current.catalog === catalog && current.listener === listener) {
+        const held = current.processor.model.surfacesMap;
+        const update = messages.filter((message) => {
+          const created = (message as { createSurface?: { surfaceId?: unknown } })
+            .createSurface;
+          return !(
+            created &&
+            typeof created.surfaceId === "string" &&
+            held.has(created.surfaceId)
+          );
+        });
+        current.processor.processMessages([...update]);
+        return {
+          surfaces: Array.from(
+            current.processor.model.surfacesMap.values(),
+          ) as SurfaceModel<never>[],
+          processError: null,
+        };
+      }
+      current?.processor.dispose();
+      const processor = new MessageProcessor([catalog], listener);
+      processor.processMessages([...messages]);
+      live.current = { processor, catalog, listener };
+      return {
+        surfaces: Array.from(
+          processor.model.surfacesMap.values(),
+        ) as SurfaceModel<never>[],
+        processError: null,
+      };
+    } catch (cause) {
+      return {
+        surfaces: [],
+        processError:
+          cause instanceof Error ? cause.message : "Could not read the composed result.",
+      };
+    }
+    // `generation` is what rebuilds after a StrictMode cleanup.
+  }, [enabled, catalog, messages, listener, generation]);
+  useEffect(() => {
+    if (live.current === null && enabled && messages.length > 0) {
+      setGeneration((current) => current + 1);
+    }
+    return () => {
+      live.current?.processor.dispose();
+      live.current = null;
+    };
+    // Mount and unmount only; a remount after a StrictMode cleanup is what
+    // the body detects.
+  }, []);
+  return result;
 }
 
 /**
@@ -116,50 +243,7 @@ export function ViewSurface({
   const messages = given ?? session.messages;
   const { catalog, config } = useView();
   const onViewAction = useActionListener(onAction);
-  // `messages` is fully replaced (not appended to) on every `/api/compose`
-  // response — see `submit()` in use-compose.ts, which calls `setMessages(...)`
-  // with the new response's whole array, never accumulates. Each submission is
-  // therefore an independent surface tree starting from its own
-  // `createSurface`, not a continuation of the previous one. Reusing one
-  // processor across submissions made a second "Go" click's fresh
-  // `createSurface` hit a processor that already had that surface registered,
-  // throwing `A2uiStateError: Surface main already exists` and crashing the
-  // tree (no error boundary catches it). So: one processor per message set.
-  //
-  // Derived in `useMemo` rather than held in state deliberately. The earlier
-  // state-plus-effect version re-derived `surfaces` into a new array whenever
-  // the `messages` *reference* changed, so a host rendering
-  // `<ViewSurface messages={[...x]} />` — a fresh array literal each render —
-  // drove setState → re-render → new reference → setState in an unbounded
-  // loop. With no state there is nothing to loop on: an unstable reference
-  // costs a recomputation and nothing worse, while a genuine resubmission
-  // still gets its own processor.
-  //
-  // Processing is caught rather than allowed to throw out of render: an error
-  // boundary cannot help here, because a `useMemo` that throws does so while
-  // *this* component renders, and a boundary only catches what its children
-  // throw. A malformed or unexpected message stream is a service-side problem
-  // the host should see reported, not a reason to unmount the page.
-  const { surfaces, processError } = useMemo(() => {
-    if (messages.length === 0) return { surfaces: [], processError: null };
-    try {
-      // The listener is stable for the component's lifetime (see
-      // `useActionListener`), so a host's changing handler never rebuilds the
-      // processor — and with it every surface — on a re-render.
-      const processor = new MessageProcessor([catalog], onViewAction);
-      processor.processMessages([...messages]);
-      return {
-        surfaces: Array.from(processor.model.surfacesMap.values()),
-        processError: null,
-      };
-    } catch (cause) {
-      return {
-        surfaces: [],
-        processError:
-          cause instanceof Error ? cause.message : "Could not read the composed result.",
-      };
-    }
-  }, [catalog, messages, onViewAction]);
+  const { surfaces, processError } = useLiveSurfaces(catalog, messages, onViewAction);
 
   if (processError !== null) {
     return (

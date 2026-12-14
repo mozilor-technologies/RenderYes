@@ -1,10 +1,17 @@
-import { DeferredChild, basicCatalog } from "@a2ui/react/v0_9";
-import { MessageProcessor, type A2uiMessage } from "@a2ui/web_core/v0_9";
+import { A2uiSurface } from "@a2ui/react/v0_9";
+import type { A2uiMessage } from "@a2ui/web_core/v0_9";
 import { useMemo, useRef, useState, type CSSProperties, type PointerEvent } from "react";
 import { SurfaceActionContext, useActionListener } from "./actions.js";
 import { RenderBoundary } from "./isolated-view.js";
 import { useView } from "./provider.js";
-import { SurfaceErrorBoundary, ViewSurface } from "./surface.js";
+import { SurfaceErrorBoundary, ViewSurface, useLiveSurfaces } from "./surface.js";
+import {
+  PanelChromeContext,
+  mapAlign,
+  mapJustify,
+  usesRenderYesColumn,
+  type PanelChrome,
+} from "./root-column.js";
 
 /**
  * Per-panel rendering for a composed multi-panel view: one wrapper per
@@ -17,9 +24,12 @@ import { SurfaceErrorBoundary, ViewSurface } from "./surface.js";
  * therefore remounts every moved panel, wiping its local state: a table's
  * sort, a chart's zoom, anything a host component holds in `useState`. So the
  * root Column is not asked to reorder anything. This component renders the
- * root's children itself, one `DeferredChild` per panel inside a wrapper
- * keyed by nodeId alone — React moves the DOM node and the panel's whole
- * subtree survives the move.
+ * root's children itself, one wrapper per panel keyed by nodeId alone — React
+ * moves the DOM node and the panel's whole subtree survives the move. Since
+ * A2UI 0.11 the renderer offers no way to render one child from outside the
+ * surface, so the wrappers are drawn from inside the root instead: RenderYes
+ * registers its own `Column` (root-column.tsx) whose root rendering takes a
+ * `PanelChrome` from context, and this component provides one.
  *
  * Taking over the root's rendering is only honest when the root is the
  * compiled shape this file understands: a plain `Column` whose rendering the
@@ -208,39 +218,6 @@ const VISUALLY_HIDDEN_STYLE: CSSProperties = {
 
 const ERROR_STYLE = { color: "#b42318", fontSize: 13, margin: 0 } as const;
 
-/** A2UI `justify` values mapped to CSS, matching the basic catalog's Column. */
-function mapJustify(value: string): CSSProperties["justifyContent"] {
-  switch (value) {
-    case "center":
-      return "center";
-    case "end":
-      return "flex-end";
-    case "spaceAround":
-      return "space-around";
-    case "spaceBetween":
-      return "space-between";
-    case "spaceEvenly":
-      return "space-evenly";
-    case "stretch":
-      return "stretch";
-    default:
-      return "flex-start";
-  }
-}
-
-function mapAlign(value: string): CSSProperties["alignItems"] {
-  switch (value) {
-    case "start":
-      return "flex-start";
-    case "center":
-      return "center";
-    case "end":
-      return "flex-end";
-    default:
-      return "stretch";
-  }
-}
-
 /**
  * The container standing in for the root Column, derived from the root
  * record's own properties where it has any. The compiled root today carries
@@ -309,28 +286,18 @@ export function SurfacePanels({
   // means the basic catalog's implementation — a host that registered its own
   // Column (provider.tsx keeps the last entry per name, deliberately) gets its
   // override honoured by falling back to the previous per-surface path.
-  const hostOverridesColumn =
-    (catalog.components as ReadonlyMap<string, unknown>).get("Column") !==
-    (basicCatalog.components as ReadonlyMap<string, unknown>).get("Column");
+  const hostOverridesColumn = !usesRenderYesColumn(catalog);
   const takeOver = root !== null && root.component === "Column" && !hostOverridesColumn;
 
-  // One processor for the whole view, exactly like `ViewSurface` — see its
-  // comments for why per-message-set, memoized, and caught rather than thrown.
-  const { surface, processError } = useMemo(() => {
-    if (!takeOver || messages.length === 0) return { surface: null, processError: null };
-    try {
-      const processor = new MessageProcessor([catalog], onViewAction);
-      processor.processMessages([...messages]);
-      const surfaces = Array.from(processor.model.surfacesMap.values());
-      return { surface: surfaces[0] ?? null, processError: null };
-    } catch (cause) {
-      return {
-        surface: null,
-        processError:
-          cause instanceof Error ? cause.message : "Could not read the composed result.",
-      };
-    }
-  }, [takeOver, catalog, messages, onViewAction]);
+  // One processor for the whole view, exactly like `ViewSurface`, kept for
+  // the view's life so a refreshed or reordered panel never remounts.
+  const { surfaces, processError } = useLiveSurfaces(
+    catalog,
+    messages,
+    onViewAction,
+    takeOver,
+  );
+  const surface = surfaces[0] ?? null;
 
   // The previous path's per-panel message sets, keyed by nodeId so a reorder
   // of the wrappers never rebuilds a panel's messages reference.
@@ -466,17 +433,22 @@ export function SurfacePanels({
   }
   if (!surface) return null;
 
-  return (
-    <RenderBoundary mode={renderMode} styles={config.styles}>
-      <SurfaceErrorBoundary>
-        <SurfaceActionContext.Provider
-          value={{ surfaceId: surface.id, listener: onViewAction }}
-        >
-          <div className="renderyes-panels" style={containerStyle(root)}>
-            <div aria-live="polite" style={VISUALLY_HIDDEN_STYLE}>
-              {announcement}
-            </div>
-            {panels.map((nodeId, index) => (
+  // What the root Column renders in place of its children: the same wrappers
+  // as before, in this component's order, around each child the surface
+  // resolved. A nodeId the surface has no child for (mid-stream, say) is
+  // skipped rather than shown empty.
+  const chrome: PanelChrome = {
+    render: (children, renderPanel) => {
+      const byNodeId = new Map(children.map((child) => [child.componentId, child]));
+      return (
+        <div className="renderyes-panels" style={containerStyle(root)}>
+          <div aria-live="polite" style={VISUALLY_HIDDEN_STYLE}>
+            {announcement}
+          </div>
+          {panels.map((nodeId, index) => {
+            const child = byNodeId.get(nodeId);
+            if (!child) return null;
+            return (
               <div
                 key={nodeId}
                 ref={(element) => {
@@ -535,10 +507,24 @@ export function SurfacePanels({
                     {removes ? removeButton(nodeId, index) : null}
                   </div>
                 ) : null}
-                <DeferredChild surface={surface} id={nodeId} basePath="/" />
+                {renderPanel(child)}
               </div>
-            ))}
-          </div>
+            );
+          })}
+        </div>
+      );
+    },
+  };
+
+  return (
+    <RenderBoundary mode={renderMode} styles={config.styles}>
+      <SurfaceErrorBoundary>
+        <SurfaceActionContext.Provider
+          value={{ surfaceId: surface.id, listener: onViewAction }}
+        >
+          <PanelChromeContext.Provider value={chrome}>
+            <A2uiSurface surface={surface} />
+          </PanelChromeContext.Provider>
         </SurfaceActionContext.Provider>
       </SurfaceErrorBoundary>
     </RenderBoundary>

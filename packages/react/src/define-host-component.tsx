@@ -344,7 +344,8 @@ export function defineHostComponent<Props extends Record<string, JsonValue>>(
           componentId: input.id,
           nodeId: context.componentModel.id,
           declared: declaredActions,
-          dispatch: (payload) => context.dispatchAction(payload),
+          dispatch: (payload) =>
+            context.dispatchAction(payload as Record<string, unknown>),
         },
       },
       createElement(input.component, resolvedProps),

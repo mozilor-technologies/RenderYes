@@ -92,12 +92,12 @@ Rules:
   rather than migrating package by package.
 
 **`@a2ui/web_core` must match the version resolved for `@a2ui/react`; the lockfile resolves
-`0.10.6`.**
+`0.17.0`.**
 
-It is a _peer_ dependency of `@a2ui/react`, so we have to declare it — but the
-pinned version is not ours to choose freely. `@a2ui/react@0.10.2` declares
-`^0.10.5`, which resolves to the newest compatible `0.10.x`. An independent
-exact pin can produce **two copies** of `web_core` in a consumer's tree.
+`@a2ui/react` depends on it directly and we import it ourselves, so we declare
+it too — but the version is not ours to choose freely. `@a2ui/react@0.17.0`
+declares `^0.17.0`, and our range must resolve to the same release. A range
+that drifts from it can produce **two copies** of `web_core` in a consumer's tree.
 That matters more than ordinary duplication: `Catalog`, `MessageProcessor`, and
 `createSurface` all live there, and we build a `Catalog` from one copy and hand it
 to components wired against the other — two module instances, two class

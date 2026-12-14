@@ -17,7 +17,9 @@
 #
 # So this installs into a scratch directory that has never seen this repo, and
 # then does the smallest thing that requires the whole chain to be real: builds a
-# server, mounts the handler, and serves one request.
+# server, mounts the handler, and serves one request. After each install it also
+# checks that RenderYes and the A2UI renderer load one copy of @a2ui/web_core
+# (scripts/check-one-web-core.mjs), which no workspace test can see.
 #
 # It does that twice, once per package manager. npm takes the whole tarball list
 # in one command; pnpm resolves each spec independently and needs an override
@@ -42,6 +44,7 @@ npm init -y > /dev/null
 # All of them, in one command, which is the documented way and the only one that
 # works — see the note at the top of sync-local-packages.sh.
 npm install "$TARBALL_DIR/"*.tgz > /dev/null
+node "$ROOT_DIR/scripts/check-one-web-core.mjs" .
 
 echo "==> [npm] Importing and serving one request"
 cat > smoke.mjs <<'NODE'
@@ -102,6 +105,7 @@ if ! grep -q "^overrides:" pnpm-workspace.yaml; then
   echo "No override table in pnpm-workspace.yaml; the transitive deps will 404." >&2
   exit 1
 fi
+node "$ROOT_DIR/scripts/check-one-web-core.mjs" .
 
 echo "==> [pnpm] Importing and serving one request"
 cat > smoke.mjs <<'NODE'
@@ -158,6 +162,7 @@ if [ ! -d "node_modules/@renderyes/react" ]; then
   echo "No lockfile meant no install: the script skipped and reported success." >&2
   exit 1
 fi
+node "$ROOT_DIR/scripts/check-one-web-core.mjs" .
 
 echo "==> [no lockfile] Importing the two direct dependencies"
 cat > smoke.mjs <<'NODE'
@@ -191,5 +196,6 @@ if [ -f "package-lock.json" ]; then
   echo "A declared pnpm project was given an npm lockfile." >&2
   exit 1
 fi
+node "$ROOT_DIR/scripts/check-one-web-core.mjs" .
 
-echo "==> Smoke install passed (npm, pnpm, no-lockfile, declared packageManager)"
+echo "==> Smoke install passed (npm, pnpm, no-lockfile, declared packageManager; one web_core in each)"

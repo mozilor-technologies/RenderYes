@@ -107,6 +107,14 @@ So the exact-pin rule above applies to Zod, not here. When `@a2ui/react` moves,
 move this with it and re-check that a packed consumer install resolves exactly one
 `web_core` (see `INTEGRATION.md` on verifying a bundle).
 
+`@a2ui/react` and `@a2ui/markdown-it` are therefore pinned exactly in
+`packages/react/package.json`, not ranged. A range lets a consumer resolve an
+upstream release we never tested: `@a2ui/react` 0.17.1 moved to `web_core` ^0.18
+inside a patch, and `@a2ui/markdown-it` 0.2.6 did the same through a peer, and
+either one split a fresh install of 0.4.0 into two copies. `pnpm smoke:install`
+runs `scripts/check-one-web-core.mjs` in each scratch install and fails when
+RenderYes and the renderer load different copies.
+
 ## Development workflow
 
 The deterministic core uses TypeScript, Zod and Vitest. Do not add host applications or

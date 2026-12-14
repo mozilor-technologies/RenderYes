@@ -180,8 +180,11 @@ importers:
 
   packages/react:
     dependencies:
+      '@a2ui/markdown-it':
+        specifier: 0.2.5
+        version: 0.2.5(@a2ui/web_core@0.17.0)
       '@a2ui/react':
-        specifier: '>=0.17.0 <0.18.0'
+        specifier: 0.17.0
         version: 0.17.0(react-dom@19.2.7(react@19.2.7))(react@19.2.7)(zod@3.25.76)
       '@a2ui/web_core':
         specifier: '>=0.17.0 <0.18.0'

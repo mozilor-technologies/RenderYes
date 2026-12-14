@@ -284,7 +284,7 @@ ${BANNER("A standalone RenderYes service, for a backend that is not Node.")}
 import { timingSafeEqual } from "node:crypto";
 import { createServer } from "node:http";
 import { join } from "node:path";
-import { ADMIN_TOKEN_HEADER, createViewServer, createViewHttpHandler${answers.sessionStyle === "anonymous" ? "" : ", UnauthenticatedError"} } from "@renderyes/server";
+import { ADMIN_TOKEN_HEADER, assertStartupSettings, createViewServer, createViewHttpHandler${answers.sessionStyle === "anonymous" ? "" : ", UnauthenticatedError"} } from "@renderyes/server";
 import { toNodeHandler, createFileCatalogStore } from "@renderyes/server/node";
 
 ${hostAdapter(ownerStyle)}
@@ -293,7 +293,7 @@ ${sessionResolver(answers.sessionStyle, ownerStyle)}
 
 ${ownerResolver(ownerStyle)}
 
-const renderYes = createViewServer({
+const config = {
   host,
   resolveSession,
 ${ownerConfigField(ownerStyle)}
@@ -308,7 +308,15 @@ ${upstreamOriginsField(answers.upstreamOrigin)}
   catalogStore: createFileCatalogStore(join(process.cwd(), "data")),
 ${planProvidersField(answers.planProvider)}
 ${provenanceResolver(answers.sourceId, answers.upstreamOrigin)}
-});
+  // The host's own settings, checked at boot with the server's: a missing
+  // one stops the process with its name instead of refusing requests later.
+  requireSettings: [${JSON.stringify(answers.adminTokenEnv)}],
+};
+// Every environment variable the configuration names — each upstream credential,
+// each provider's key, the list above — or a MissingSettingsError naming all of
+// the missing ones, before the server exists.
+assertStartupSettings(config);
+const renderYes = createViewServer(config);
 
 ${adminTokenGate(answers.adminTokenEnv)}
 
@@ -320,14 +328,14 @@ const handler = createViewHttpHandler(renderYes, {
   // Mandatory for a standalone service: the frontend is on another origin, so
   // without this every browser request fails preflight.
 ${
-    answers.frontendOrigin
-      ? `  cors: { allowedOrigins: [${JSON.stringify(answers.frontendOrigin)}] },`
-      : `  // TODO: your frontend's origin, e.g. "https://app.example.com". A standalone
+  answers.frontendOrigin
+    ? `  cors: { allowedOrigins: [${JSON.stringify(answers.frontendOrigin)}] },`
+    : `  // TODO: your frontend's origin, e.g. "https://app.example.com". A standalone
   // service is cross-origin by construction, so until this names the frontend
   // every browser request fails preflight — which reads as a broken install
   // rather than as an unanswered question.
   cors: { allowedOrigins: [] },`
-  }
+}
 });
 
 // Before listen(), not after. Published catalogs live in memory because a
@@ -368,17 +376,17 @@ export function standaloneEnvExample(answers) {
 # review tool and your CI send.
 ${answers.adminTokenEnv}=change-me
 ${
-    answers.sessionStyle === "anonymous"
-      ? `` // Anonymous sessions resolve without a dev stub, so offering the
-      // variable here would document a switch the generated code never reads.
-      : `
+  answers.sessionStyle === "anonymous"
+    ? `` // Anonymous sessions resolve without a dev stub, so offering the
+    : // variable here would document a switch the generated code never reads.
+      `
 # Local verification only. Uncomment so \`npx @renderyes/init\` can prove the
 # pipeline before real auth exists — resolveSession returns a stub session while
 # it is set. Shipped commented out so copying this file forward is safe: set in
 # production, it makes every request that visitor.
 # RENDERYES_DEV_SESSION=dev-user
 `
-  }`;
+}`;
 }
 
 /** An Express mount, for a host whose Node backend already exists. */
@@ -400,7 +408,9 @@ export function manualMount(answers, { frameworkId } = {}) {
   const ownerStyle = normalizedOwnerStyle(answers);
   return `${BANNER(
     `Wire this into your server. ${
-      frameworkId ? `Detected ${frameworkId}, which has no template yet.` : "Framework not detected."
+      frameworkId
+        ? `Detected ${frameworkId}, which has no template yet.`
+        : "Framework not detected."
     }`,
   )}
 import { timingSafeEqual } from "node:crypto";
@@ -435,13 +445,13 @@ ${adminTokenGate(answers.adminTokenEnv)}
  */
 export const handler = createViewHttpHandler(renderYes, {
   requireAdmin: (request) => isAdminToken(request.headers.get(ADMIN_TOKEN_HEADER)),${
-      answers.frontendOrigin
-        ? `
+    answers.frontendOrigin
+      ? `
   cors: { allowedOrigins: [${JSON.stringify(answers.frontendOrigin)}] },`
-        : `
+      : `
   // Omitted: same-origin. Add \`cors: { allowedOrigins: [...] }\` if the
   // frontend is served from somewhere else.`
-    }
+  }
 });
 
 /**
@@ -511,13 +521,13 @@ ${adminTokenGate(answers.adminTokenEnv)}
 
 const handler = createViewHttpHandler(renderYes, {
   requireAdmin: (request) => isAdminToken(request.headers.get(ADMIN_TOKEN_HEADER)),${
-      answers.frontendOrigin
-        ? `
+    answers.frontendOrigin
+      ? `
   cors: { allowedOrigins: [${JSON.stringify(answers.frontendOrigin)}] },`
-        : `
+      : `
   // Omitted: same-origin. Add \`cors: { allowedOrigins: [...] }\` if the
   // frontend is served from somewhere else.`
-    }
+  }
 });
 
 /**
@@ -801,7 +811,10 @@ function OrderSummaryView({ heading, rows, state, errorMessage, sources, complet
  * `capabilityCatalogRegistered` says whether the id matched anything, which is
  * the failure this call used to make silently.
  */
-export function publishUiScript(answers, { viewsImport = "../src/renderyes/views/index.js" } = {}) {
+export function publishUiScript(
+  answers,
+  { viewsImport = "../src/renderyes/views/index.js" } = {},
+) {
   return `#!/usr/bin/env node
 ${BANNER("Publish this repo's components as the UI catalog. Run under tsx.")}
 import { toSiteManifest, defineSite, defineSurface } from "@renderyes/site-sdk";

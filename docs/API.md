@@ -124,6 +124,12 @@ Visitor routes are called by `@renderyes/react`; admin routes are gated by
   questions (`listUnanswered(catalogId?)`, admin `GET /api/unanswered`):
   in-memory, prompts kept only with `keepPrompts`, `onEntry` for a host's own
   store.
+- `createPostgresCatalogStore`, `createPostgresViewStore` and
+  `createPostgresPlanCache` back the three stores with Postgres through any
+  `query(text, params)` client; `ensurePostgresSchema` creates the tables.
+  `requireSettings(names)` reads named environment variables or throws a
+  `MissingSettingsError` naming every missing one; `assertStartupSettings(config)`
+  does the same for every variable a server configuration names.
 - `catalogStore` persists published catalogs. Call
   `restorePublishedCatalogs()` once before accepting requests.
 - `allowCompose`, `planDeadlineMs`, `composeDeadlineMs`, `maxPromptLength` and

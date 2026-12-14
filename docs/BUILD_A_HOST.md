@@ -490,6 +490,37 @@ createViewServer({
 });
 ```
 
+For several replicas, point the same three at Postgres:
+
+```js
+import { Pool } from "pg";
+import {
+  assertStartupSettings,
+  createPostgresCatalogStore,
+  createPostgresPlanCache,
+  createPostgresViewStore,
+  requireSettings,
+} from "@renderyes/server";
+
+const { DATABASE_URL } = requireSettings(["DATABASE_URL", "ADMIN_TOKEN"]);
+const pool = new Pool({ connectionString: DATABASE_URL });
+const config = {
+  // ...host, resolveSession, planProviders, upstreamCredentials...
+  catalogStore: createPostgresCatalogStore(pool),
+  viewStore: createPostgresViewStore(pool),
+  planCache: createPostgresPlanCache(pool),
+};
+// Every variable the configuration names — each upstream credential, each
+// provider's key — or a MissingSettingsError naming all of the missing ones,
+// before the first request rather than one request at a time.
+assertStartupSettings(config);
+const renderYes = createViewServer(config);
+```
+
+Tables are created on first use; call `ensurePostgresSchema(pool)` at boot
+to fail early instead. The stores keep exactly what the file stores keep, so
+moving between them is a factory change.
+
 `createFileCatalogStore` writes one JSON file per catalog, which an operator
 can list, diff, and delete by hand. Then `await restorePublishedCatalogs()` at
 boot, as above. If restoration is omitted, the "no published catalog" error

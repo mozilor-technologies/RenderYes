@@ -45,6 +45,13 @@ export const FieldDescriptorSchema = z
     semanticType: SemanticTypeSchema,
     unit: z.string().min(1).optional(),
     currency: z.string().min(1).optional(),
+    /**
+     * Never sent to a model, whatever the capability's policy: a visitor's IP
+     * address, an email, a token. Code removes it before `readForModel` builds
+     * anything (docs/PRODUCT.md, 2026-12-14). Optional with no default, so a
+     * catalog that never mentions it hashes as it always did.
+     */
+    sensitive: z.boolean().optional(),
   })
   .strict();
 export type FieldDescriptor = z.infer<typeof FieldDescriptorSchema>;
@@ -160,6 +167,21 @@ export const CapabilityPolicySchema = z
     maximumRows: z.number().int().positive().optional(),
     timeoutMs: z.number().int().positive().optional(),
     cacheTtlSeconds: z.number().int().nonnegative().optional(),
+    /**
+     * The owner's approval for a model to read this capability's rows, so it
+     * can explain them. Absent means never. Present, the server may hand a
+     * model the rows a request returned for the signed-in user — only the data
+     * type's declared fields, never a `sensitive` one, at most `maximumRows`
+     * rows and `maximumCharacters` characters (docs/PRODUCT.md, 2026-12-14).
+     * Deliberately absent from the planner manifest: planning never needs it.
+     */
+    modelReadable: z
+      .object({
+        maximumRows: z.number().int().positive().optional(),
+        maximumCharacters: z.number().int().positive().optional(),
+      })
+      .strict()
+      .optional(),
   })
   .strict();
 export type CapabilityPolicy = z.infer<typeof CapabilityPolicySchema>;

@@ -51,7 +51,7 @@ Prefer the smallest reversible implementation that satisfies the documented prod
 ## Technical guardrails
 
 - Keep intent planning, policy enforcement, data resolution, and rendering as separable stages.
-- **The model emits a `Plan` only, never identity.** Beyond the constrained-composition rule (principle 4), the model never fetches data, never sees raw records, and never sets identity/authorization params — those are declared in the capability catalog and injected by the executor from session context. Enforce at the type level, not by convention.
+- **The model emits a `Plan` only, never identity.** Beyond the constrained-composition rule (principle 4), the model never fetches data and never sets identity/authorization params — those are declared in the capability catalog and injected by the executor from session context. It sees rows only from capabilities the owner marked `modelReadable`, for the signed-in user, rebuilt from the declared fields minus any marked `sensitive`, capped, and quoted as untrusted data (`readForModel`; `docs/PRODUCT.md`, 2026-12-14). Enforce at the type level, not by convention.
 - **A valid `Plan` must render with zero AI.** Build and test the hand-authored/deterministic path before the planner.
 - Validate every model-produced manifest against a versioned schema and publisher policy.
 - Use stable source identifiers so saved views can be refreshed and migrated.

@@ -142,6 +142,15 @@ Visitor routes are called by `@renderyes/react`; admin routes are gated by
   visitor is told the reason as written, and the audit line carries the code.
   `composeAgainstPublishedCatalogs` takes a `traceId` to record its model calls
   under the caller's trace.
+- `listModelReadable(catalogId)` and `readForModel({ catalogId, capabilityId,
+  params?, query?, request })` let server-side code show a model the signed-in
+  visitor's rows of a capability whose `policy.modelReadable` is set: only the
+  data type's declared fields minus any with `sensitive: true`, capped by
+  `maximumRows` / `maximumCharacters` (defaults `DEFAULT_MODEL_READ_ROWS`,
+  `DEFAULT_MODEL_READ_CHARACTERS`), with a ready-to-send `modelText`. Refusals
+  carry a `code`: `NOT_MODEL_READABLE`, `IDENTITY_IN_PARAMS`, or the executor's.
+  `checkGroundedNumbers(text, rows)` reports numbers in an explanation that no
+  row value accounts for. Server methods only; no visitor route.
 - Every `ok: false` compose carries `unanswered: { code, needs }`, a code from a
   fixed list and what would have to change, read from the failure's parts
   rather than its prose. `unansweredLog` configures the owner's log of such

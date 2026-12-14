@@ -36,6 +36,23 @@ export interface CapabilityExecutionContext {
    */
   limit?: number;
   /**
+   * The most rows the executor will keep from this request: the capability's
+   * effective ceiling, bounded by the executor's own row budget.
+   *
+   * For a runtime that follows pages this is how far to walk when the plan
+   * named no `limit`: fetch until the dataset ends or this many rows are in
+   * hand. A runtime that fetches one page may ignore it; the executor still
+   * cuts the surplus and reports the cut.
+   */
+  maximumRows?: number;
+  /**
+   * The most upstream calls one request may make while following pages,
+   * including the first. A walk that stops here with pages still to come
+   * reports `moreAvailable`, and `truncated` when the plan's ask was not
+   * met. Absent, a runtime that pages uses its own default.
+   */
+  maximumPages?: number;
+  /**
    * The ordering the plan asked for, when the runtime declared it can send one
    * upstream — see `CapabilityRuntime.ordering`.
    *

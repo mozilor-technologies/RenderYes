@@ -11,11 +11,18 @@ import type {
 } from "@renderyes/capability-catalog";
 import type {
   OpenApiActionBinding,
+  OpenApiPaging,
   OpenApiOperationBinding,
 } from "@renderyes/capability-catalog/openapi";
 
 const DEFAULT_MAX_ATTEMPTS = 3;
 const DEFAULT_RETRY_BASE_DELAY_MS = 200;
+/** Upstream calls one request may make while following pages, when the executor says nothing. */
+const DEFAULT_MAX_PAGES = 10;
+/** Rows one request walks toward when neither the plan nor the executor bounds it. */
+const DEFAULT_WALK_ROWS = 1000;
+/** Rows assumed per page when the declaration names no `pageSize` and sends no size parameter. */
+const DEFAULT_PAGE_SIZE = 100;
 
 export interface OpenApiRuntimeOptions {
   /** The compiled binding for one approved operation, from an CompiledOpenApiCatalog. */
@@ -195,8 +202,7 @@ async function executeOpenApiAction(
     : {};
   // A body is sent only when the approved allow-list has one; a DELETE with
   // path parameters alone goes without.
-  const body =
-    options.binding.bodyParameters.length > 0 ? request.body : undefined;
+  const body = options.binding.bodyParameters.length > 0 ? request.body : undefined;
   if (body !== undefined && !hasHeader(headers, "content-type")) {
     headers["content-type"] = "application/json";
   }
@@ -290,7 +296,152 @@ async function executeOpenApiOperation(
   context: CapabilityExecutionContext,
   config: ResolvedRuntimeConfig,
 ): Promise<CapabilityExecutionResult<unknown>> {
-  const request = buildRequest(options.binding, options.baseUrl, input);
+  const paging = options.binding.paging;
+  if (!paging) {
+    const page = await fetchPage(options, input, context, config, {});
+    if (!page.ok) return page;
+    return {
+      ok: true,
+      data: page.data,
+      provenance: {
+        sources: [{ sourceId: options.sourceId }],
+        freshness: { asOf: new Date(page.asOf).toISOString() },
+      },
+    };
+  }
+
+  // Follow pages until the dataset ends, the rows wanted are in hand, or the
+  // call cap is reached. The target is the plan's own limit when it named
+  // one, else the executor's ceiling for this request: fetching past either
+  // is work whose rows are cut anyway. The cap is what keeps a wide ask from
+  // becoming a hundred calls; stopping on it is reported, never silent.
+  const wanted =
+    positiveIntegerOr(context.limit, 0) ||
+    positiveIntegerOr(context.maximumRows, DEFAULT_WALK_ROWS);
+  const maximumPages = positiveIntegerOr(context.maximumPages, DEFAULT_MAX_PAGES);
+  const pageSize = positiveIntegerOr(paging.pageSize, DEFAULT_PAGE_SIZE);
+  const sizeParameter =
+    paging.sizeParameter !== undefined
+      ? { [paging.sizeParameter]: String(Math.min(pageSize, wanted)) }
+      : {};
+
+  const rows: unknown[] = [];
+  let envelope: Record<string, unknown> | undefined;
+  let asOf: number | undefined;
+  let moreAvailable = false;
+  let position: { offset: number; page: number; cursor?: string } = {
+    offset: 0,
+    page: paging.style === "page" ? positiveIntegerOr(paging.firstPage, 1) : 0,
+  };
+  // `firstPage: 0` is legal and must not fall through to 1.
+  if (paging.style === "page" && paging.firstPage === 0)
+    position = { offset: 0, page: 0 };
+
+  for (let pageIndex = 0; pageIndex < maximumPages; pageIndex += 1) {
+    const extra: Record<string, string> = { ...sizeParameter };
+    if (paging.style === "offset")
+      extra[paging.offsetParameter] = String(position.offset);
+    if (paging.style === "page") extra[paging.pageParameter] = String(position.page);
+    if (paging.style === "cursor" && position.cursor !== undefined) {
+      extra[paging.cursorParameter] = position.cursor;
+    }
+
+    const page = await fetchPage(options, input, context, config, extra);
+    if (!page.ok) return page;
+    asOf = asOf === undefined ? page.asOf : Math.min(asOf, page.asOf);
+
+    const body = page.data;
+    const pageRows = paging.itemsPath
+      ? isPlainRecord(body)
+        ? body[paging.itemsPath]
+        : undefined
+      : body;
+    if (!Array.isArray(pageRows)) {
+      return {
+        ok: false,
+        error: {
+          code: "UPSTREAM_INVALID_RESPONSE",
+          message: paging.itemsPath
+            ? `The upstream response has no "${paging.itemsPath}" list to page through`
+            : "The upstream response is not a list, so it cannot be paged through",
+          retryable: false,
+        },
+      };
+    }
+    if (paging.itemsPath && isPlainRecord(body) && envelope === undefined)
+      envelope = body;
+    rows.push(...pageRows);
+
+    const flagged = paging.hasMorePath
+      ? isPlainRecord(body)
+        ? body[paging.hasMorePath]
+        : undefined
+      : undefined;
+    const nextCursor =
+      paging.style === "cursor" && isPlainRecord(body)
+        ? body[paging.nextCursorPath]
+        : undefined;
+    const hasMore =
+      typeof flagged === "boolean"
+        ? flagged
+        : paging.style === "cursor"
+          ? typeof nextCursor === "string" && nextCursor.length > 0
+          : pageRows.length >= pageSize && pageRows.length > 0;
+    if (!hasMore) break;
+    if (rows.length >= wanted) {
+      moreAvailable = true;
+      break;
+    }
+    if (pageIndex === maximumPages - 1) {
+      moreAvailable = true;
+      break;
+    }
+    position =
+      paging.style === "cursor"
+        ? { ...position, cursor: nextCursor as string }
+        : paging.style === "offset"
+          ? { ...position, offset: position.offset + pageRows.length }
+          : { ...position, page: position.page + 1 };
+  }
+
+  const kept = rows.length > wanted ? rows.slice(0, wanted) : rows;
+  const cutByUs = rows.length > wanted;
+  // `truncated` is about the ask: the plan named no limit, or named one this
+  // walk did not reach, and the dataset goes on. A walk that got exactly the
+  // rows asked for is complete, however many more exist.
+  const askMet = context.limit !== undefined && kept.length >= context.limit;
+  const data = paging.itemsPath
+    ? { ...(envelope ?? {}), [paging.itemsPath]: kept }
+    : kept;
+  return {
+    ok: true,
+    data,
+    provenance: {
+      sources: [{ sourceId: options.sourceId }],
+      freshness: { asOf: new Date(asOf ?? config.now()).toISOString() },
+      ...(moreAvailable || cutByUs ? { moreAvailable: true } : {}),
+      ...((moreAvailable || cutByUs) && !askMet ? { truncated: true } : {}),
+    },
+  };
+}
+
+type FetchedPage =
+  | { ok: true; data: unknown; asOf: number }
+  | { ok: false; error: { code: string; message: string; retryable: boolean } };
+
+/**
+ * One upstream call, with the retry and freshness rules every page shares.
+ * `transport` carries the runtime's own parameters — paging, never a
+ * visitor's — merged into the query string beside the approved ones.
+ */
+async function fetchPage(
+  options: OpenApiRuntimeOptions,
+  input: unknown,
+  context: CapabilityExecutionContext,
+  config: ResolvedRuntimeConfig,
+  transport: Record<string, string>,
+): Promise<FetchedPage> {
+  const request = buildRequest(options.binding, options.baseUrl, input, transport);
   const url = request.url;
   if (!url) {
     return {
@@ -303,8 +454,6 @@ async function executeOpenApiOperation(
     };
   }
 
-  // Before any attempt and before any credential is resolved: a revoked origin
-  // must not be contacted at all, not contacted once and then refused.
   if (options.assertAllowedUpstream) {
     options.assertAllowedUpstream(url);
   }
@@ -316,10 +465,6 @@ async function executeOpenApiOperation(
       throw context.signal.reason ?? new Error("Aborted");
     }
 
-    // Resolved per attempt, not once up front: a resolver may mint or
-    // refresh a short-lived token, so a stale header must not survive into a
-    // retry. This also keeps a slow/hanging resolver subject to the same
-    // abort check above rather than running unguarded before it.
     const headers = options.headers
       ? await options.headers({
           identity: context.identity,
@@ -340,13 +485,6 @@ async function executeOpenApiOperation(
         headers,
         ...(request.body !== undefined ? { body: request.body } : {}),
         signal: context.signal,
-        // The origin allowlist is enforced when a catalog is published, and a
-        // followed redirect would step straight around it: an approved host
-        // answering 302 to somewhere else would have this process re-send the
-        // credentialed request to a destination nobody approved. `fetch` also
-        // forwards the Authorization header across a same-scheme redirect, so
-        // following one is a credential-disclosure primitive, not just a
-        // routing surprise. A 3xx becomes an error below.
         redirect: "manual",
       });
     } catch (error) {
@@ -364,9 +502,6 @@ async function executeOpenApiOperation(
       return { ok: false, error: { ...lastTransientError, retryable: true } };
     }
 
-    // Not retryable and not followed. With `redirect: "manual"` a 3xx arrives
-    // here as an ordinary response; treating it as success would parse a
-    // redirect body as data, and following it would leave the approved origin.
     if (response.status >= 300 && response.status < 400) {
       return {
         ok: false,
@@ -436,20 +571,7 @@ async function executeOpenApiOperation(
       }
     }
 
-    return {
-      ok: true,
-      data,
-      provenance: {
-        sources: [{ sourceId: options.sourceId }],
-        freshness: {
-          // The upstream's own reported age when it gave one, otherwise the
-          // moment of the fetch. The distinction matters: stamping fetch time
-          // and calling it freshness makes every result look current, and a
-          // freshness limit compared against it can never fire.
-          asOf: new Date(reported?.asOf ?? fetchedAt).toISOString(),
-        },
-      },
-    };
+    return { ok: true, data, asOf: reported?.asOf ?? fetchedAt };
   }
 
   return {
@@ -497,6 +619,7 @@ function buildRequest(
   binding: OpenApiOperationBinding,
   baseUrl: string | undefined,
   input: unknown,
+  transport: Record<string, string> = {},
 ): { url?: string; body?: string } {
   const base = binding.serverUrl ?? baseUrl;
   if (!base) return {};
@@ -516,6 +639,12 @@ function buildRequest(
       query.set(key, String(value));
     }
   }
+
+  // The runtime's own parameters (paging) go beside the approved ones. They
+  // never come from `params`: a plan cannot name a page, and a declared
+  // paging parameter that is also an approved visitor parameter is the
+  // runtime's to set, so it wins here.
+  for (const [key, value] of Object.entries(transport)) query.set(key, value);
 
   const url = new URL(path, base);
   const queryString = query.toString();

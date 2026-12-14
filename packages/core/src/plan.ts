@@ -26,6 +26,15 @@ export interface FilterCondition {
    * data type happens in the trusted data runtime.
    */
   value?: JsonValue;
+  /**
+   * Plan 3.1: take the values from another top-level request's result
+   * instead of naming them. `in` and `not-in` only, with no `value`. The
+   * trusted executor runs the referenced request first and substitutes the
+   * distinct values of `field` from its rows, so "orders for the customers
+   * in region X" is two requests and the plan never carries, and the model
+   * never sees, a single customer id.
+   */
+  valuesFrom?: { requestId: string; field: string };
 }
 
 /**

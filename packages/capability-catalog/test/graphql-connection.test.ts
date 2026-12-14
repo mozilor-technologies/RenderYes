@@ -319,8 +319,14 @@ describe("executing a connection query", () => {
         endCursor: "c2",
       },
       edges: [
-        { cursor: "c1", node: { id: "1", number: "2500", total: { gross: { amount: 42.5 } } } },
-        { cursor: "c2", node: { id: "2", number: "2499", total: { gross: { amount: 17 } } } },
+        {
+          cursor: "c1",
+          node: { id: "1", number: "2500", total: { gross: { amount: 42.5 } } },
+        },
+        {
+          cursor: "c2",
+          node: { id: "2", number: "2499", total: { gross: { amount: 17 } } },
+        },
       ],
     },
   };
@@ -340,7 +346,13 @@ describe("executing a connection query", () => {
     const result = await run({
       orders: {
         pageInfo: { hasNextPage: false },
-        edges: [{ cursor: "c1", node: null }, { cursor: "c2", node: { id: "2", number: "1", total: { gross: { amount: 1 } } } }],
+        edges: [
+          { cursor: "c1", node: null },
+          {
+            cursor: "c2",
+            node: { id: "2", number: "1", total: { gross: { amount: 1 } } },
+          },
+        ],
       },
     });
     expect(result.ok).toBe(true);
@@ -407,11 +419,13 @@ describe("partial data with field errors", () => {
   it("serves the rows and names the field that failed", async () => {
     const result = await runWith(withNulledMoney, [
       {
-        message: 'Argument "period" of required type "ReportingPeriod!" was not provided.',
+        message:
+          'Argument "period" of required type "ReportingPeriod!" was not provided.',
         path: ["orders", "edges", 0, "node", "total", "gross", "amount"],
       },
       {
-        message: 'Argument "period" of required type "ReportingPeriod!" was not provided.',
+        message:
+          'Argument "period" of required type "ReportingPeriod!" was not provided.',
         path: ["orders", "edges", 1, "node", "total", "gross", "amount"],
       },
     ]);
@@ -434,7 +448,10 @@ describe("partial data with field errors", () => {
         orders: {
           pageInfo: { hasNextPage: false },
           edges: [
-            { cursor: "c1", node: { id: "1", number: "2500", total: { gross: { amount: 5 } } } },
+            {
+              cursor: "c1",
+              node: { id: "1", number: "2500", total: { gross: { amount: 5 } } },
+            },
           ],
         },
       },
@@ -565,7 +582,9 @@ describe("paging a connection", () => {
   });
 
   it("clamps a plan limit above the cap too", async () => {
-    expect(await runtimeFor(500, {}, { maximumRows: 1_000 })).toMatchObject({ first: 100 });
+    expect(await runtimeFor(500, {}, { maximumRows: 1_000 })).toMatchObject({
+      first: 100,
+    });
   });
 
   it("honours a page cap the host declared", async () => {
@@ -834,7 +853,10 @@ describe("recursive filter inputs", () => {
     >;
     const ref = unwrapped.$ref;
     if (typeof ref !== "string") return unwrapped;
-    const defs = (params ?? paramsSchema()).$defs as Record<string, Record<string, unknown>>;
+    const defs = (params ?? paramsSchema()).$defs as Record<
+      string,
+      Record<string, unknown>
+    >;
     return defs[ref.replace("#/$defs/", "")]!;
   };
 
@@ -913,7 +935,8 @@ describe("recursive filter inputs", () => {
       (entry) => entry.id === "graphql.orders",
     )!;
     expect(
-      (capability.inputSchema as { properties: Record<string, unknown> }).properties.where,
+      (capability.inputSchema as { properties: Record<string, unknown> }).properties
+        .where,
     ).toBeTruthy();
   });
 });
@@ -1029,8 +1052,7 @@ describe("a plain list nested inside a row", () => {
     )!;
     const rowSchema = (capability.outputSchema as { items: Record<string, unknown> })
       .items;
-    const lines = (rowSchema.properties as Record<string, Record<string, unknown>>)
-      .lines;
+    const lines = (rowSchema.properties as Record<string, Record<string, unknown>>).lines;
     // Nullable wrappers may sit around it; find the array.
     const asArray = (schema: Record<string, unknown>): Record<string, unknown> => {
       if (schema.type === "array") return schema;
@@ -1044,9 +1066,11 @@ describe("a plain list nested inside a row", () => {
     expect(array.type).toBe("array");
     const items = asArray(lines!).items as Record<string, unknown>;
     const itemProperties = Object.keys(
-      ((items.anyOf as Record<string, unknown>[] | undefined)?.find(
-        (entry) => entry.type === "object",
-      ) ?? items).properties as object,
+      (
+        (items.anyOf as Record<string, unknown>[] | undefined)?.find(
+          (entry) => entry.type === "object",
+        ) ?? items
+      ).properties as object,
     );
     expect(itemProperties.sort()).toEqual(["productName", "quantity"]);
   });
@@ -1125,8 +1149,9 @@ describe("filter and sort defaults offer leaves, not the objects above them", ()
     expect(list, "fixture should contain a collection-shaped capability").toBeDefined();
 
     const approved = Object.keys(
-      compiled.catalog.dataTypes.find((dataType) => dataType.id === list!.output.dataTypeId)
-        ?.fields ?? {},
+      compiled.catalog.dataTypes.find(
+        (dataType) => dataType.id === list!.output.dataTypeId,
+      )?.fields ?? {},
     );
     const offered = list!.supports?.filterFields ?? [];
 
@@ -1144,8 +1169,9 @@ describe("filter and sort defaults offer leaves, not the objects above them", ()
       (capability) => capability.output.shape === "collection",
     );
     const approved = Object.keys(
-      compiled.catalog.dataTypes.find((dataType) => dataType.id === list!.output.dataTypeId)
-        ?.fields ?? {},
+      compiled.catalog.dataTypes.find(
+        (dataType) => dataType.id === list!.output.dataTypeId,
+      )?.fields ?? {},
     );
     const leaves = approved.filter(
       (path) => !approved.some((other) => other.startsWith(`${path}.`)),
@@ -1309,7 +1335,12 @@ describe("nesting depth, now that the schema no longer bounds it", () => {
         description: "T",
         schema: {
           type: "array",
-          items: { type: "object", additionalProperties: false, required: ["id"], properties: { id: { type: "string" } } },
+          items: {
+            type: "object",
+            additionalProperties: false,
+            required: ["id"],
+            properties: { id: { type: "string" } },
+          },
         },
         fields: { id: { label: "Id", semanticType: "identifier" } },
       },
@@ -1329,13 +1360,21 @@ describe("nesting depth, now that the schema no longer bounds it", () => {
             W: {
               type: "object",
               additionalProperties: false,
-              properties: { status: { type: "string" }, AND: { type: "array", items: { $ref: "#/$defs/W" } } },
+              properties: {
+                status: { type: "string" },
+                AND: { type: "array", items: { $ref: "#/$defs/W" } },
+              },
             },
           },
         },
         outputSchema: {
           type: "array",
-          items: { type: "object", additionalProperties: false, required: ["id"], properties: { id: { type: "string" } } },
+          items: {
+            type: "object",
+            additionalProperties: false,
+            required: ["id"],
+            properties: { id: { type: "string" } },
+          },
         },
         output: { dataTypeId: "t", shape: "collection" },
         requiredSessionKeys: [],
@@ -1370,7 +1409,9 @@ describe("nesting depth, now that the schema no longer bounds it", () => {
     // The property that must not be lost: a reference is not a hole. An
     // unapproved field deep inside a grouping is refused exactly as it is at
     // the top level.
-    expect(preflight({ where: { status: "x", AND: [{ notApproved: 1 }] } }).ok).toBe(false);
+    expect(preflight({ where: { status: "x", AND: [{ notApproved: 1 }] } }).ok).toBe(
+      false,
+    );
   });
 });
 
@@ -1396,13 +1437,21 @@ describe("nesting depth, now that the schema no longer bounds it", () => {
 describe("what a Payload-scale contract costs", () => {
   const COLUMNS = Array.from({ length: 28 }, (_, index) => `col_${index}`);
   const SDL = `
-    type Query {${Array.from({ length: 9 }, (_, i) => `
-      coll${i}(where: Where${i}, limit: Int, page: Int): Coll${i}`).join("")}
+    type Query {${Array.from(
+      { length: 9 },
+      (_, i) => `
+      coll${i}(where: Where${i}, limit: Int, page: Int): Coll${i}`,
+    ).join("")}
     }
-    ${Array.from({ length: 9 }, (_, i) => `
+    ${Array.from(
+      { length: 9 },
+      (_, i) => `
     type Coll${i} { docs: [Doc${i}!]!, totalDocs: Int!, hasNextPage: Boolean! }
-    type Doc${i} { id: ID!, ${COLUMNS.slice(0, 12).map((c) => `${c}: String`).join(", ")} }
-    input Where${i} { ${COLUMNS.map((c) => `${c}: Op`).join(", ")}, AND: [Where${i}!], OR: [Where${i}!] }`).join("")}
+    type Doc${i} { id: ID!, ${COLUMNS.slice(0, 12)
+      .map((c) => `${c}: String`)
+      .join(", ")} }
+    input Where${i} { ${COLUMNS.map((c) => `${c}: Op`).join(", ")}, AND: [Where${i}!], OR: [Where${i}!] }`,
+    ).join("")}
     input Op {
       equals: String, not_equals: String, greater_than: String, greater_than_equal: String,
       less_than: String, less_than_equal: String, like: String, contains: String,
@@ -1505,11 +1554,104 @@ describe("what a Payload-scale contract costs", () => {
         },
       ],
     });
-    const params = compiled.catalog.capabilities[0]!.inputSchema as Record<string, unknown>;
+    const params = compiled.catalog.capabilities[0]!.inputSchema as Record<
+      string,
+      unknown
+    >;
     expect(Object.keys(params.$defs as object)).toHaveLength(1);
     // `not_equals` belongs to the operator block. Once per column, and the
     // columns appear once — so 28, not 28 times the nesting depth.
     const occurrences = JSON.stringify(params).split('"not_equals"').length - 1;
     expect(occurrences).toBe(COLUMNS.length);
+  });
+});
+
+describe("walking a connection", () => {
+  const pages = [
+    { endCursor: "c2", hasNextPage: true, ids: ["1", "2"] },
+    { endCursor: "c4", hasNextPage: true, ids: ["3", "4"] },
+    { endCursor: "c6", hasNextPage: true, ids: ["5", "6"] },
+    { endCursor: "c8", hasNextPage: false, ids: ["7", "8"] },
+  ];
+  const serve = (variables: Readonly<Record<string, unknown>>) => {
+    const index = pages.findIndex((page) => page.endCursor === variables.after) + 1;
+    const page = pages[index]!;
+    return {
+      data: {
+        orders: {
+          pageInfo: {
+            hasNextPage: page.hasNextPage,
+            hasPreviousPage: index > 0,
+            startCursor: page.ids[0],
+            endCursor: page.endCursor,
+          },
+          edges: page.ids.map((id) => ({
+            cursor: id,
+            node: { id, number: id, total: { gross: { amount: 1 } } },
+          })),
+        },
+      },
+    };
+  };
+  const walk = (
+    context: { limit?: number; maximumRows?: number; maximumPages?: number },
+    params: Record<string, unknown> = { first: 2 },
+  ) => {
+    const compiled = approvedCatalog();
+    const seen: Array<Record<string, unknown>> = [];
+    return executeApprovedGraphQlRequest({
+      catalog: compiled.catalog,
+      schema,
+      binding: compiled.bindings.get("graphql.orders")!,
+      request: { capabilityId: "graphql.orders", params },
+      context: { identity: {}, ...context },
+      transport: async (request) => {
+        seen.push(request.variables);
+        return serve(request.variables);
+      },
+      resolveProvenance: () => ({
+        sources: [{ sourceId: "shop-api" }],
+        freshness: { asOf: "2026-08-13T10:00:00.000Z" },
+      }),
+    }).then((result) => ({ result, seen }));
+  };
+
+  it("follows endCursor through after until the ask is met, and says the dataset goes on", async () => {
+    // The plan wants five rows from a connection paged two at a time: three
+    // calls, the surplus row cut, and the dataset reported as continuing but
+    // the ask as met.
+    const { result, seen } = await walk({ limit: 5 });
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect((result.data as Array<{ id: string }>).map((row) => row.id)).toEqual([
+      "1",
+      "2",
+      "3",
+      "4",
+      "5",
+    ]);
+    expect(seen.map((variables) => variables.after)).toEqual([undefined, "c2", "c4"]);
+    expect(result.provenance.moreAvailable).toBe(true);
+    expect(result.provenance.truncated).toBeUndefined();
+  });
+
+  it("walks to the end when nothing bounds the ask, with no incompleteness reported", async () => {
+    const { result, seen } = await walk({ maximumRows: 100 });
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect((result.data as unknown[]).length).toBe(8);
+    expect(seen).toHaveLength(4);
+    expect(result.provenance.moreAvailable).toBeUndefined();
+    expect(result.provenance.truncated).toBeUndefined();
+  });
+
+  it("stops at the call cap and reports the walk as cut short", async () => {
+    const { result, seen } = await walk({ maximumRows: 100, maximumPages: 2 });
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect((result.data as unknown[]).length).toBe(4);
+    expect(seen).toHaveLength(2);
+    expect(result.provenance.moreAvailable).toBe(true);
+    expect(result.provenance.truncated).toBe(true);
   });
 });

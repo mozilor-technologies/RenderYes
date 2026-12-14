@@ -47,6 +47,8 @@ const VALUE_FILTER_OPERATORS = [
 ] as const;
 
 const NULL_FILTER_OPERATORS = ["is-null", "is-not-null"] as const;
+/** Operators whose list of values may come from another request's rows. */
+const CHAINED_FILTER_OPERATORS = ["in", "not-in"] as const;
 
 /** Semantic types whose values are true numbers and can be summed/averaged. */
 export const NUMERIC_SEMANTIC_TYPES: ReadonlySet<string> = new Set([
@@ -412,6 +414,27 @@ function conditionSchema(fields: string[]): Record<string, unknown> {
         properties: {
           field: { enum: fields },
           operator: { enum: NULL_FILTER_OPERATORS },
+        },
+      },
+      // Values taken from another request's rows: "orders for the customers
+      // in region X" names the customers request and its id field, never the
+      // ids. The executor runs that request first and substitutes.
+      {
+        type: "object",
+        additionalProperties: false,
+        required: ["field", "operator", "valuesFrom"],
+        properties: {
+          field: { enum: fields },
+          operator: { enum: CHAINED_FILTER_OPERATORS },
+          valuesFrom: {
+            type: "object",
+            additionalProperties: false,
+            required: ["requestId", "field"],
+            properties: {
+              requestId: { type: "string", minLength: 1 },
+              field: { type: "string", minLength: 1 },
+            },
+          },
         },
       },
     ],

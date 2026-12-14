@@ -32,6 +32,80 @@ import type {
 
 type UnknownRecord = Record<string, unknown>;
 
+/**
+ * How an operation's collection is paged, so the runtime can follow pages.
+ *
+ * Declared at review, never read by the planner: the parameters named here
+ * are the runtime's to write, in addition to the visitor parameters the
+ * review approved, and they are never offered as plan inputs. Every path is
+ * a top-level property name of the response body.
+ *
+ * - `offset`: the upstream takes a row offset (`offsetParameter`) and
+ *   optionally a page size (`sizeParameter`).
+ * - `page`: the upstream takes a page number (`pageParameter`), counted from
+ *   `firstPage` (1 unless said otherwise), and optionally a page size.
+ * - `cursor`: the upstream takes an opaque cursor (`cursorParameter`) that
+ *   its previous response carried at `nextCursorPath`; a missing or null
+ *   cursor means the last page.
+ *
+ * `itemsPath` names the property holding the rows when the response is an
+ * envelope (`{ items: [...], total }`); absent, the body itself is the list.
+ * `hasMorePath` names a boolean saying whether another page exists; absent,
+ * a page shorter than the page size is taken to be the last. `pageSize` is
+ * sent through `sizeParameter` when one is declared, and is otherwise the
+ * size the upstream is assumed to return.
+ */
+const pagingCommon = {
+  sizeParameter: z.string().min(1).optional(),
+  pageSize: z.number().int().positive().optional(),
+  itemsPath: z.string().min(1).optional(),
+  hasMorePath: z.string().min(1).optional(),
+};
+export const OpenApiPagingSchema = z.discriminatedUnion("style", [
+  z.strictObject({
+    style: z.literal("offset"),
+    offsetParameter: z.string().min(1),
+    ...pagingCommon,
+  }),
+  z.strictObject({
+    style: z.literal("page"),
+    pageParameter: z.string().min(1),
+    firstPage: z.number().int().nonnegative().optional(),
+    ...pagingCommon,
+  }),
+  z.strictObject({
+    style: z.literal("cursor"),
+    cursorParameter: z.string().min(1),
+    nextCursorPath: z.string().min(1),
+    ...pagingCommon,
+  }),
+]);
+export type OpenApiPaging = z.infer<typeof OpenApiPagingSchema>;
+
+/** Parameter names that usually select or size a page. A hint for the reviewer, never a decision. */
+const PAGING_PARAMETER_NAMES =
+  /^(page|page_?number|page_?index|offset|skip|start|cursor|after|next|limit|per_?page|page_?size|size|count|max_?results|top)$/i;
+/** Response envelope fields that usually say how a collection continues. */
+const PAGING_RESPONSE_FIELDS =
+  /^(next|next_?cursor|next_?page|next_?token|has_?more|has_?next(_?page)?|total|total_?count|total_?pages|items|results|data|cursor|page|offset)$/i;
+
+function pagingHintsFor(
+  located: LocatedOperation,
+  document: UnknownRecord,
+  rawOutputSchema: JsonSchema,
+): { parameters: string[]; responseFields: string[] } | undefined {
+  const parameters = reviewParametersFor(located, document)
+    .map((parameter) => parameter.transportName)
+    .filter((name) => PAGING_PARAMETER_NAMES.test(name));
+  const responseFields = isRecord(rawOutputSchema.properties)
+    ? Object.keys(rawOutputSchema.properties).filter((name) =>
+        PAGING_RESPONSE_FIELDS.test(name),
+      )
+    : [];
+  if (parameters.length === 0 && responseFields.length === 0) return undefined;
+  return { parameters, responseFields };
+}
+
 export interface OpenApiOperationSelection {
   /** Preferred stable selector. */
   operationId?: string;
@@ -61,6 +135,8 @@ export interface OpenApiOperationSelection {
   supports?: CapabilitySupport;
   policy: OpenApiOperationPolicy;
   requiredSessionKeys?: readonly string[];
+  /** How the collection is paged, so the runtime follows pages. See `OpenApiPaging`. */
+  paging?: OpenApiPaging;
 }
 
 /**
@@ -82,8 +158,9 @@ export interface OpenApiOperationSelection {
  * `requiredPermissions` grants nothing extra, and omitting `maximumRows` or
  * `timeoutMs` falls back to a bound rather than to no bound.
  */
-export interface OpenApiOperationPolicy
-  extends Partial<Omit<CapabilityPolicy, "authentication">> {
+export interface OpenApiOperationPolicy extends Partial<
+  Omit<CapabilityPolicy, "authentication">
+> {
   authentication: CapabilityPolicy["authentication"];
   /**
    * Largest age the host will accept for a returned result, in seconds.
@@ -230,6 +307,8 @@ export interface OpenApiOperationBinding {
    * limit can be silently inapplicable.
    */
   freshnessMaximumAgeSeconds?: number;
+  /** How to follow pages, when the review declared it. See `OpenApiPaging`. */
+  paging?: OpenApiPaging;
 }
 
 export interface CompiledOpenApiCatalog {
@@ -330,6 +409,12 @@ export interface OpenApiOperationInventory {
   availableVisitorParameters: OpenApiReviewParameter[];
   serverOnlyKeys: string[];
   availableOutputFields: OpenApiReviewField[];
+  /**
+   * Parameters and response fields whose names look like paging, for the
+   * reviewer deciding a `paging` declaration. A hint only: nothing is
+   * followed until the decisions say how.
+   */
+  pagingHints?: { parameters: string[]; responseFields: string[] };
 }
 
 export interface OpenApiActionInventory {
@@ -369,6 +454,8 @@ export const OpenApiCatalogDecisionsSchema = z.strictObject({
       capabilityId: z.string().min(1),
       approvedVisitorParameters: z.array(z.string().min(1)),
       approvedOutputFields: z.array(z.string().min(1)),
+      /** Declares or replaces the selection's `paging`; see `OpenApiPaging`. */
+      paging: OpenApiPagingSchema.optional(),
       /**
        * The reviewer's access decision, recorded in the artifact.
        *
@@ -419,8 +506,6 @@ const ACTION_METHODS: readonly OpenApiActionMethod[] = ["post", "put", "patch", 
 function isRecord(value: unknown): value is UnknownRecord {
   return Boolean(value) && typeof value === "object" && !Array.isArray(value);
 }
-
-
 
 function assertOpenApi3Document(document: unknown): UnknownRecord {
   const parsed = requiredRecord(document, "document");
@@ -737,11 +822,10 @@ function findOperation(
     "operationId" | "path" | "method" | "capabilityId"
   >,
 ): LocatedOperation {
-  return locateOperation(
-    document,
-    { ...selection, label: selection.capabilityId },
-    ["get", "post"],
-  );
+  return locateOperation(document, { ...selection, label: selection.capabilityId }, [
+    "get",
+    "post",
+  ]);
 }
 
 function findActionOperation(
@@ -1212,15 +1296,18 @@ function reviewItemSchemaFor(
   rawOutputSchema: JsonSchema,
   shape: ResultShape,
 ): JsonSchema {
-  if (
-    (shape === "collection" || shape === "media-collection") &&
-    rawOutputSchema.type === "array" &&
-    isRecord(rawOutputSchema.items)
-  ) {
+  const listShape =
+    shape === "collection" || shape === "media-collection" || shape === "search-results";
+  if (listShape && rawOutputSchema.type === "array" && isRecord(rawOutputSchema.items)) {
     return rawOutputSchema.items;
   }
 
-  if (shape === "search-results" && isRecord(rawOutputSchema.properties)) {
+  // An `items[]` envelope is reviewed as its rows for every list shape, as
+  // `projectOutputSchema` compiles it: reviewing the envelope's own fields
+  // (`items`, `hasMore`) offered nothing a reviewer could approve and then
+  // failed at compile against the row fields it had unwrapped. A paged
+  // response is such an envelope, so its rows are what the review shows.
+  if (listShape && isRecord(rawOutputSchema.properties)) {
     const items = rawOutputSchema.properties.items;
     if (isRecord(items) && items.type === "array" && isRecord(items.items))
       return items.items;
@@ -1305,7 +1392,9 @@ function actionPurpose(
 ): string {
   const purpose =
     selection.purpose ??
-    (typeof located.operation.summary === "string" ? located.operation.summary : undefined) ??
+    (typeof located.operation.summary === "string"
+      ? located.operation.summary
+      : undefined) ??
     (typeof located.operation.description === "string"
       ? located.operation.description
       : undefined);
@@ -1500,6 +1589,10 @@ export function createOpenApiCatalogInventory(
         semanticType: field.semanticType,
         ...(field.description ? { description: field.description } : {}),
       })),
+      ...(() => {
+        const hints = pagingHintsFor(located, document, rawOutputSchema);
+        return hints ? { pagingHints: hints } : {};
+      })(),
     };
   });
 
@@ -1559,7 +1652,9 @@ export function compileApprovedOpenApiCatalog(
     );
   }
 
-  const reviewCapabilityIds = inventory.operations.map((operation) => operation.capabilityId);
+  const reviewCapabilityIds = inventory.operations.map(
+    (operation) => operation.capabilityId,
+  );
   if (
     new Set(decisions.operations.map((operation) => operation.capabilityId)).size !==
     decisions.operations.length
@@ -1577,7 +1672,9 @@ export function compileApprovedOpenApiCatalog(
       (operation) => operation.capabilityId === selection.capabilityId,
     );
     if (!reviewOperation) {
-      throw new Error(`Review inventory is missing capability "${selection.capabilityId}"`);
+      throw new Error(
+        `Review inventory is missing capability "${selection.capabilityId}"`,
+      );
     }
     const approved = approvalSelectionFor(decisions, selection.capabilityId);
     assertUniqueSubset(
@@ -1621,6 +1718,7 @@ export function compileApprovedOpenApiCatalog(
       )
       .map((parameter) => parameter.transportName);
 
+    const paging = approved.paging ?? selection.paging;
     return {
       ...selection,
       contentParameters: approvedUrlParameters,
@@ -1631,6 +1729,8 @@ export function compileApprovedOpenApiCatalog(
       // From the decisions artifact, not defaulted here. The reviewer decided it;
       // this step only carries the decision forward.
       policy: approved.policy,
+      // The reviewer's paging declaration replaces the selection's, when given.
+      ...(paging ? { paging } : {}),
     };
   });
 
@@ -1698,8 +1798,8 @@ function compileApprovedActions(
     const parameterById = new Map(
       review.availableVisitorParameters.map((parameter) => [parameter.id, parameter]),
     );
-    const approvedParameters = approved.approvedVisitorParameters.map(
-      (id) => parameterById.get(id)!,
+    const approvedParameters = approved.approvedVisitorParameters.map((id) =>
+      parameterById.get(id)!,
     );
     const bodyParameters = approvedParameters
       .filter((parameter) => parameter.location === "body")
@@ -1879,6 +1979,7 @@ export function importOpenApiCatalogInventory(
       ...(selection.policy.freshnessMaximumAgeSeconds !== undefined
         ? { freshnessMaximumAgeSeconds: selection.policy.freshnessMaximumAgeSeconds }
         : {}),
+      ...(selection.paging ? { paging: selection.paging } : {}),
     });
   }
 
@@ -1981,7 +2082,12 @@ export function listOpenApiActionCandidates(
     return ACTION_METHODS.flatMap((method) => {
       const operation = rawPathItem[method];
       if (!isRecord(operation)) return [];
-      const located: LocatedOperation = { operation, pathItem: rawPathItem, path, method };
+      const located: LocatedOperation = {
+        operation,
+        pathItem: rawPathItem,
+        path,
+        method,
+      };
       const explicit = explicitEffectFor(operation);
       const tags = Array.isArray(operation.tags)
         ? operation.tags.filter((tag): tag is string => typeof tag === "string")
@@ -2031,7 +2137,9 @@ export function listOpenApiActionCandidates(
           ...(typeof operation.operationId === "string"
             ? { operationId: operation.operationId }
             : {}),
-          ...(typeof operation.summary === "string" ? { summary: operation.summary } : {}),
+          ...(typeof operation.summary === "string"
+            ? { summary: operation.summary }
+            : {}),
           ...(typeof operation.description === "string"
             ? { description: operation.description }
             : {}),
@@ -2060,14 +2168,19 @@ export function listOpenApiActionCandidates(
  */
 export function draftOpenApiActionSelections(options: {
   candidates: readonly OpenApiActionCandidate[];
-  classifications: readonly Pick<ResolvedOperationClassification, "operationKey" | "effect">[];
+  classifications: readonly Pick<
+    ResolvedOperationClassification,
+    "operationKey" | "effect"
+  >[];
 }): OpenApiActionReviewSelection[] {
   const effectByKey = new Map(
     options.classifications.map((entry) => [entry.operationKey, entry.effect]),
   );
   const used = new Set<string>();
   return options.candidates.flatMap((candidate) => {
-    if (effectByKey.get(`${candidate.method}:${candidate.path}`) !== "state-changing-action") {
+    if (
+      effectByKey.get(`${candidate.method}:${candidate.path}`) !== "state-changing-action"
+    ) {
       return [];
     }
     let actionId =

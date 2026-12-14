@@ -1154,7 +1154,11 @@ test("the row budget still bounds a result when the host omits the option", asyn
     catalog: uncapped,
     // The hash travels with the catalog, so editing one without the other trips
     // DATA_CATALOG_MISMATCH before the budget is ever consulted.
-    dataCatalog: { id: uncapped.id, version: uncapped.version, hash: hashCapabilityCatalog(uncapped) },
+    dataCatalog: {
+      id: uncapped.id,
+      version: uncapped.version,
+      hash: hashCapabilityCatalog(uncapped),
+    },
     request: { ...request, query: undefined },
   });
 
@@ -1917,10 +1921,7 @@ test("a row missing the ordering field is skipped, not judged", () => {
     { distanceKm: null },
     { distanceKm: 8.1 },
   ];
-  assert.equal(
-    firstOrderingViolation(missingInTheMiddle, BY_DISTANCE_DESC),
-    undefined,
-  );
+  assert.equal(firstOrderingViolation(missingInTheMiddle, BY_DISTANCE_DESC), undefined);
   // The comparison every ordering agrees on is still caught.
   assert.deepEqual(
     firstOrderingViolation([{ distanceKm: 8.1 }, { distanceKm: 9.4 }], BY_DISTANCE_DESC),
@@ -1940,4 +1941,36 @@ test("a row missing the ordering field is skipped, not judged", () => {
     ),
     { index: 1, field: "distanceKm" },
   );
+});
+
+test("the runtime is told how far to walk and how many calls it may make", async () => {
+  // A paging runtime needs the ceiling the plan contract advertised and the
+  // executor's call cap; both ride on the execution context, never on the
+  // plan. The fixture capability's ceiling is 20 rows; the executor's own row
+  // budget bounds it further when the option is lower.
+  const harness = createHarness();
+  await execute(harness);
+  assert.equal(harness.runtimeContext().maximumRows, 20);
+  assert.equal(harness.runtimeContext().maximumPages, 10);
+
+  await execute(harness, { options: { maxRowsPerRequest: 10, maxPagesPerRequest: 3 } });
+  assert.equal(harness.runtimeContext().maximumRows, 10);
+  assert.equal(harness.runtimeContext().maximumPages, 3);
+});
+
+test("the planner contract offers a condition whose values come from another request", () => {
+  const manifest = createPlannerManifest(catalog);
+  const contract = createDataPlanningContract(manifest);
+  const requestVariant = contract.jsonSchema.properties.dataRequests.items.anyOf[0];
+  const condition =
+    requestVariant.properties.query.properties.filter.properties.conditions.items
+      .oneOf[0];
+  const chained = condition.oneOf.find((variant) => variant.properties.valuesFrom);
+  assert.ok(chained, "a valuesFrom variant is offered");
+  assert.deepEqual(chained.properties.operator.enum, ["in", "not-in"]);
+  assert.deepEqual(chained.required, ["field", "operator", "valuesFrom"]);
+  assert.deepEqual(Object.keys(chained.properties.valuesFrom.properties), [
+    "requestId",
+    "field",
+  ]);
 });

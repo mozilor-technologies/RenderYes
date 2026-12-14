@@ -634,13 +634,22 @@ function freshnessRuntime(server, extra = {}) {
 test("provenance reports the age the upstream declares, not the fetch time", async () => {
   const modifiedAt = new Date(NOW - 600_000).toUTCString();
   const server = await startServer((_req, res) => {
-    res.writeHead(200, { "content-type": "application/json", "last-modified": modifiedAt });
+    res.writeHead(200, {
+      "content-type": "application/json",
+      "last-modified": modifiedAt,
+    });
     res.end(JSON.stringify([{ name: "Pizza Place", distance: 1.2 }]));
   });
   try {
-    const result = await freshnessRuntime(server).execute({ diet: "vegan" }, { identity: {} });
+    const result = await freshnessRuntime(server).execute(
+      { diet: "vegan" },
+      { identity: {} },
+    );
     assert.equal(result.ok, true);
-    assert.equal(result.provenance.freshness.asOf, new Date(Date.parse(modifiedAt)).toISOString());
+    assert.equal(
+      result.provenance.freshness.asOf,
+      new Date(Date.parse(modifiedAt)).toISOString(),
+    );
     // Emphatically not the fetch time, which is what it used to be.
     assert.notEqual(result.provenance.freshness.asOf, new Date(NOW).toISOString());
   } finally {
@@ -659,7 +668,10 @@ test("Date less Age is used when the upstream reports no Last-Modified", async (
     res.end(JSON.stringify([{ name: "Pizza Place", distance: 1.2 }]));
   });
   try {
-    const result = await freshnessRuntime(server).execute({ diet: "vegan" }, { identity: {} });
+    const result = await freshnessRuntime(server).execute(
+      { diet: "vegan" },
+      { identity: {} },
+    );
     assert.equal(result.ok, true);
     assert.equal(result.provenance.freshness.asOf, new Date(NOW - 300_000).toISOString());
   } finally {
@@ -726,7 +738,12 @@ test("an action runtime sends one request with only the approved parameters and 
     let raw = "";
     req.on("data", (chunk) => (raw += chunk));
     req.on("end", () => {
-      seen.push({ method: req.method, url: req.url, body: raw, auth: req.headers.authorization });
+      seen.push({
+        method: req.method,
+        url: req.url,
+        body: raw,
+        auth: req.headers.authorization,
+      });
       jsonResponse(res, 201, { bookingId: "b1", internalMargin: 0.3 });
     });
   });
@@ -745,7 +762,12 @@ test("an action runtime sends one request with only the approved parameters and 
     // Raw: the executor's output validation rejects the unapproved field.
     assert.deepEqual(result.data, { bookingId: "b1", internalMargin: 0.3 });
     assert.deepEqual(seen, [
-      { method: "POST", url: "/rooms/r9/book", body: '{"nights":2}', auth: "Bearer guest-g1" },
+      {
+        method: "POST",
+        url: "/rooms/r9/book",
+        body: '{"nights":2}',
+        auth: "Bearer guest-g1",
+      },
     ]);
   } finally {
     await server.close();
@@ -789,6 +811,173 @@ test("an action runtime never retries, and reads a 204 as the empty object", asy
     });
     const cancelled = await cancel.execute({ bookingId: "b1" }, { identity: {} });
     assert.deepEqual(cancelled, { ok: true, data: {} });
+  } finally {
+    await server.close();
+  }
+});
+
+/* ------------------------------------------------------------ paging walks */
+
+test("follows offset pages until the ask is met, and reports a dataset that goes on", async () => {
+  // Thirty rows upstream, served ten at a time inside an envelope that says
+  // whether more exist. A plan wanting 25 gets exactly 25 from three calls,
+  // and is told the dataset continues; nothing is cut short relative to the
+  // ask, so it is not `truncated`.
+  const all = Array.from({ length: 30 }, (_, index) => ({
+    name: `r${index}`,
+    distance: index,
+  }));
+  const calls = [];
+  const server = await startServer((req, res) => {
+    const url = new URL(req.url, "http://127.0.0.1");
+    const offset = Number(url.searchParams.get("offset") ?? 0);
+    const size = Number(url.searchParams.get("limit") ?? 10);
+    calls.push(url.search);
+    jsonResponse(res, 200, {
+      items: all.slice(offset, offset + size),
+      hasMore: offset + size < all.length,
+      total: all.length,
+    });
+  });
+  try {
+    const runtime = createOpenApiRuntime({
+      binding: {
+        ...binding,
+        paging: {
+          style: "offset",
+          offsetParameter: "offset",
+          sizeParameter: "limit",
+          pageSize: 10,
+          itemsPath: "items",
+          hasMorePath: "hasMore",
+        },
+      },
+      sourceId: "test-source",
+      baseUrl: server.baseUrl,
+    });
+    const result = await runtime.execute({ diet: "vegan" }, { identity: {}, limit: 25 });
+    assert.equal(result.ok, true);
+    assert.equal(result.data.items.length, 25);
+    assert.equal(
+      result.data.total,
+      30,
+      "the envelope rides along with the rows replaced",
+    );
+    assert.deepEqual(calls, [
+      "?diet=vegan&limit=10&offset=0",
+      "?diet=vegan&limit=10&offset=10",
+      "?diet=vegan&limit=10&offset=20",
+    ]);
+    assert.equal(result.provenance.moreAvailable, true);
+    assert.equal(result.provenance.truncated, undefined);
+
+    // With no limit the walk runs to the executor's ceiling and the whole
+    // dataset arrives in three calls, complete.
+    calls.length = 0;
+    const whole = await runtime.execute(
+      { diet: "vegan" },
+      { identity: {}, maximumRows: 100 },
+    );
+    assert.equal(whole.data.items.length, 30);
+    assert.equal(calls.length, 3);
+    assert.equal(whole.provenance.moreAvailable, undefined);
+  } finally {
+    await server.close();
+  }
+});
+
+test("a cursor walk stopped by the call cap is reported as cut short", async () => {
+  // Five pages of two rows, joined by a cursor; the executor allows two calls.
+  // The plan asked for everything, so getting four rows with a cursor still
+  // in hand is `truncated`, not merely `moreAvailable`.
+  const calls = [];
+  const server = await startServer((req, res) => {
+    const url = new URL(req.url, "http://127.0.0.1");
+    const page = Number(url.searchParams.get("cursor") ?? 0);
+    calls.push(url.searchParams.get("cursor"));
+    jsonResponse(res, 200, {
+      data: [
+        { name: `p${page}a`, distance: page },
+        { name: `p${page}b`, distance: page },
+      ],
+      next: page < 4 ? String(page + 1) : null,
+    });
+  });
+  try {
+    const runtime = createOpenApiRuntime({
+      binding: {
+        ...binding,
+        paging: {
+          style: "cursor",
+          cursorParameter: "cursor",
+          nextCursorPath: "next",
+          itemsPath: "data",
+        },
+      },
+      sourceId: "test-source",
+      baseUrl: server.baseUrl,
+    });
+    const result = await runtime.execute(
+      {},
+      { identity: {}, maximumRows: 100, maximumPages: 2 },
+    );
+    assert.equal(result.ok, true);
+    assert.deepEqual(calls, [null, "1"]);
+    assert.equal(result.data.data.length, 4);
+    assert.equal(result.provenance.moreAvailable, true);
+    assert.equal(result.provenance.truncated, true);
+  } finally {
+    await server.close();
+  }
+});
+
+test("a page-numbered walk stops on a short page, and never pages a binding that declares no paging", async () => {
+  let calls = 0;
+  const server = await startServer((req, res) => {
+    const url = new URL(req.url, "http://127.0.0.1");
+    const page = Number(url.searchParams.get("page") ?? 1);
+    calls += 1;
+    jsonResponse(
+      res,
+      200,
+      page === 1
+        ? [
+            { name: "a", distance: 1 },
+            { name: "b", distance: 2 },
+          ]
+        : [{ name: "c", distance: 3 }],
+    );
+  });
+  try {
+    const paged = createOpenApiRuntime({
+      binding: {
+        ...binding,
+        paging: { style: "page", pageParameter: "page", pageSize: 2 },
+      },
+      sourceId: "test-source",
+      baseUrl: server.baseUrl,
+    });
+    const result = await paged.execute({}, { identity: {}, maximumRows: 100 });
+    assert.equal(result.ok, true);
+    assert.deepEqual(
+      result.data.map((row) => row.name),
+      ["a", "b", "c"],
+    );
+    assert.equal(calls, 2, "the one-row second page says the dataset ended");
+    assert.equal(result.provenance.moreAvailable, undefined);
+
+    calls = 0;
+    const plain = createOpenApiRuntime({
+      binding,
+      sourceId: "test-source",
+      baseUrl: server.baseUrl,
+    });
+    const single = await plain.execute(
+      {},
+      { identity: {}, maximumRows: 100, maximumPages: 5 },
+    );
+    assert.equal(single.ok, true);
+    assert.equal(calls, 1, "no declaration, no walk");
   } finally {
     await server.close();
   }

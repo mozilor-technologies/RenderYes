@@ -25,6 +25,7 @@ export type PlanIssueCode =
   | "max-compositions"
   | "filter-too-deep"
   | "filter-too-large"
+  | "data-request-cycle"
   | "duplicate-surface"
   | "duplicate-node"
   | "unknown-component"
@@ -368,6 +369,10 @@ function parsePlan(input: unknown): PlanValidationResult {
       }
     }
 
+    if (Array.isArray(input.dataRequests)) {
+      checkChainedRequests(input.dataRequests, dataRequestIds, issues);
+    }
+
     const compositionIds = new Set<string>();
     if (input.dataCompositions !== undefined) {
       if (!Array.isArray(input.dataCompositions)) {
@@ -532,7 +537,10 @@ function parseNode(
 ): input is SurfaceNode {
   if (depth > MAX_STRUCTURAL_NODE_DEPTH) {
     issues.push(
-      issue(path, `Node nesting exceeds the structural limit of ${MAX_STRUCTURAL_NODE_DEPTH}`),
+      issue(
+        path,
+        `Node nesting exceeds the structural limit of ${MAX_STRUCTURAL_NODE_DEPTH}`,
+      ),
     );
     return false;
   }
@@ -607,6 +615,69 @@ function parseCapabilityCatalogReference(
   if (!nonEmptyString(input.hash)) {
     issues.push(issue(`${path}.hash`, "Catalog hash is required"));
   }
+}
+
+/** The request ids a request's filter takes values from, at any depth. */
+export function chainedRequestIds(request: { query?: { filter?: unknown } }): string[] {
+  const found: string[] = [];
+  const walk = (node: unknown): void => {
+    if (!isRecord(node)) return;
+    if (Array.isArray(node.conditions)) {
+      for (const child of node.conditions) walk(child);
+      return;
+    }
+    const from = node.valuesFrom;
+    if (isRecord(from) && typeof from.requestId === "string") found.push(from.requestId);
+  };
+  walk(request.query?.filter);
+  return found;
+}
+
+/**
+ * Every `valuesFrom` must name another top-level request, and the references
+ * must not loop: a request cannot wait on itself, directly or through others.
+ */
+function checkChainedRequests(
+  requests: unknown[],
+  requestIds: ReadonlySet<string>,
+  issues: PlanIssue[],
+): void {
+  const edges = new Map<string, string[]>();
+  requests.forEach((request, index) => {
+    if (!isRecord(request) || typeof request.requestId !== "string") return;
+    const references = chainedRequestIds(request as { query?: { filter?: unknown } });
+    edges.set(request.requestId, references);
+    references.forEach((referenced) => {
+      if (!requestIds.has(referenced)) {
+        issues.push({
+          code: "unknown-data-request",
+          path: `dataRequests.${index}.query.filter`,
+          message: `Filter takes values from unknown data request "${referenced}"`,
+        });
+      }
+    });
+  });
+  const visiting = new Set<string>();
+  const settled = new Set<string>();
+  const cyclic = (id: string): boolean => {
+    if (settled.has(id)) return false;
+    if (visiting.has(id)) return true;
+    visiting.add(id);
+    const looped = (edges.get(id) ?? []).some((next) => cyclic(next));
+    visiting.delete(id);
+    settled.add(id);
+    return looped;
+  };
+  requests.forEach((request, index) => {
+    if (!isRecord(request) || typeof request.requestId !== "string") return;
+    if (cyclic(request.requestId)) {
+      issues.push({
+        code: "data-request-cycle",
+        path: `dataRequests.${index}.query.filter`,
+        message: `Data request "${request.requestId}" takes values from itself, directly or through another request`,
+      });
+    }
+  });
 }
 
 function parseDataRequest(
@@ -978,9 +1049,47 @@ function parseFilterCondition(
   path: string,
   issues: PlanIssue[],
 ): void {
-  rejectUnknownKeys(condition, ["field", "operator", "value"], path, issues);
+  rejectUnknownKeys(
+    condition,
+    ["field", "operator", "value", "valuesFrom"],
+    path,
+    issues,
+  );
   if (!nonEmptyString(condition.field)) {
     issues.push(issue(`${path}.field`, "Filter field is required"));
+  }
+  if (condition.valuesFrom !== undefined) {
+    // Chained values: the operator must take a list, the list must not also
+    // be written out, and the reference must name a request and a field.
+    // Whether that request exists is checked once every request is parsed.
+    const from = condition.valuesFrom;
+    if (condition.operator !== "in" && condition.operator !== "not-in") {
+      issues.push(
+        issue(
+          `${path}.valuesFrom`,
+          "valuesFrom is only valid with the in or not-in operator",
+        ),
+      );
+    }
+    if (condition.value !== undefined) {
+      issues.push(
+        issue(`${path}.value`, "A condition with valuesFrom cannot also carry a value"),
+      );
+    }
+    if (!isRecord(from)) {
+      issues.push(issue(`${path}.valuesFrom`, "valuesFrom must be an object"));
+    } else {
+      rejectUnknownKeys(from, ["requestId", "field"], `${path}.valuesFrom`, issues);
+      if (!nonEmptyString(from.requestId)) {
+        issues.push(
+          issue(`${path}.valuesFrom.requestId`, "valuesFrom.requestId is required"),
+        );
+      }
+      if (!nonEmptyString(from.field)) {
+        issues.push(issue(`${path}.valuesFrom.field`, "valuesFrom.field is required"));
+      }
+    }
+    return;
   }
   if (
     typeof condition.operator !== "string" ||

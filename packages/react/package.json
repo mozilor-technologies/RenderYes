@@ -49,8 +49,8 @@
     "react-dom": ">=18"
   },
   "dependencies": {
-    "@a2ui/react": ">=0.10.2 <0.11.0",
-    "@a2ui/web_core": ">=0.10.5 <0.11.0",
+    "@a2ui/react": ">=0.17.0 <0.18.0",
+    "@a2ui/web_core": ">=0.17.0 <0.18.0",
     "@renderyes/core": "workspace:*",
     "@renderyes/site-sdk": "workspace:*",
     "zod": "3.25.76"

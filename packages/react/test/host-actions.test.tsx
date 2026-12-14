@@ -1,5 +1,6 @@
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { StrictMode } from "react";
 import { defineProps, field } from "@renderyes/site-sdk";
 import { defineHostComponent } from "../src/define-host-component.js";
 import { ViewProvider } from "../src/provider.js";
@@ -52,13 +53,22 @@ const messages = [
       surfaceId: "main",
       components: [
         { id: "root", component: "Column", children: ["n1"] },
-        { id: "n1", component: "SetupPreview", heading: "Your setup", draft: { path: "/n1/draft" } },
+        {
+          id: "n1",
+          component: "SetupPreview",
+          heading: "Your setup",
+          draft: { path: "/n1/draft" },
+        },
       ],
     },
   },
   {
     version: "v0.9",
-    updateDataModel: { surfaceId: "main", path: "/", value: { n1: { draft: { id: "d1" } } } },
+    updateDataModel: {
+      surfaceId: "main",
+      path: "/",
+      value: { n1: { draft: { id: "d1" } } },
+    },
   },
 ] as const;
 
@@ -79,7 +89,10 @@ function Harness({
         ...(onAction ? { onAction } : {}),
       }}
     >
-      <ViewSurface messages={messages as never} {...(onSurfaceAction ? { onAction: onSurfaceAction } : {})} />
+      <ViewSurface
+        messages={messages as never}
+        {...(onSurfaceAction ? { onAction: onSurfaceAction } : {})}
+      />
     </ViewProvider>
   );
 }
@@ -129,7 +142,9 @@ describe("actions raised from a rendered component", () => {
     await waitFor(() => expect(onAction).toHaveBeenCalledTimes(1));
     expect(onAction.mock.calls[0]?.[0]).toMatchObject({ name: "confirm" });
     expect(warn).toHaveBeenCalledTimes(1);
-    expect(String(warn.mock.calls[0]?.[0])).toMatch(/SetupPreview raised action "publish"/);
+    expect(String(warn.mock.calls[0]?.[0])).toMatch(
+      /SetupPreview raised action "publish"/,
+    );
     expect(String(warn.mock.calls[0]?.[0])).toMatch(/actions/);
   });
 
@@ -170,14 +185,35 @@ describe("useViewAction outside a registered component", () => {
     }
     render(
       <ViewProvider
-        config={{ serviceUrl: "https://intent.example", catalogId: "support-assist", components: [] }}
+        config={{
+          serviceUrl: "https://intent.example",
+          catalogId: "support-assist",
+          components: [],
+        }}
       >
         <Chrome />
       </ViewProvider>,
     );
     expect(raise).not.toBeNull();
-    await expect((raise as unknown as ReturnType<typeof useViewAction>)("confirm")).rejects.toThrow(
-      /defineView or defineHostComponent/,
+    await expect(
+      (raise as unknown as ReturnType<typeof useViewAction>)("confirm"),
+    ).rejects.toThrow(/defineView or defineHostComponent/);
+  });
+});
+
+describe("under React StrictMode", () => {
+  it("still renders the view after the development double mount", async () => {
+    // StrictMode mounts, cleans up and mounts again. The cleanup disposes the
+    // view's message processor; the second mount must not keep rendering the
+    // disposed one, which shows nothing and reports nothing.
+    const onAction = vi.fn();
+    render(
+      <StrictMode>
+        <Harness onAction={onAction} />
+      </StrictMode>,
     );
+    await waitFor(() => expect(screen.getByText("Confirm")).toBeTruthy());
+    fireEvent.click(screen.getByText("Confirm"));
+    await waitFor(() => expect(onAction).toHaveBeenCalledTimes(1));
   });
 });

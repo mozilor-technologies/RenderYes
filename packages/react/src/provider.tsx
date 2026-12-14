@@ -1,6 +1,6 @@
-import { Catalog } from "@a2ui/web_core/v0_9";
-import { basicCatalog } from "@a2ui/react/v0_9";
-import { createContext, useContext, useMemo, type ReactNode } from "react";
+import { Catalog, basicCatalog } from "@a2ui/web_core/v0_9";
+import { renderYesColumn } from "./root-column.js";
+import { createContext, useContext, useMemo, useRef, type ReactNode } from "react";
 import type { ViewActionListener } from "./actions.js";
 import type { RegisteredHostComponent } from "./define-host-component.js";
 import { ComposeSessionProvider } from "./use-compose.js";
@@ -147,6 +147,62 @@ export interface ViewContextValue {
 
 const ViewContext = createContext<ViewContextValue | undefined>(undefined);
 
+function buildCatalog(uiCatalogId: string, config: ViewConfig): Catalog<never> {
+  // Constructing the A2UI catalog is exactly the step a host previously had
+  // to do by hand. It happens here instead, from their registrations.
+  //
+  // `basicCatalog`'s primitives (Column, Row, ...) go first, not just the
+  // host's own components: the trusted executor's compiled surface
+  // messages always wrap a plan's components in a root `{component:
+  // "Column", children: [...]}` node, with no way for a host to opt out
+  // of that wrapper. Without Column registered, every composition fails
+  // to render — "Unknown component: Column" — regardless of how correct
+  // a host's own components are. Host components are listed after, so a
+  // host that deliberately registers its own `Column`/`Row` can still
+  // override the primitive (Map construction keeps the last entry for a
+  // given key).
+  //
+  // Between the two sits RenderYes's own `Column` (root-column.tsx): the
+  // basic catalog's schema with a rendering that lets `SurfacePanels`
+  // draw its controls around each top-level panel. Listed after the
+  // basic catalog so it replaces that `Column`, and before the host's so
+  // a host `Column` still replaces it.
+  return new Catalog(uiCatalogId, [
+    ...basicCatalog.components.values(),
+    renderYesColumn,
+    ...config.components.map((component, index) => {
+      // Checked here because the failure is otherwise invisible until a
+      // visitor loads the page: a missing `implementation` reaches A2UI as
+      // `undefined` and surfaces as "Cannot read properties of undefined
+      // (reading 'name')", which names nothing a host can act on.
+      //
+      // The mistake worth naming is registering a *definition* — what
+      // `defineComponent` and the `create*Definition` helpers return. Its
+      // shape is close enough to look right and it belongs on the server,
+      // in `componentDefinitions`. The browser wants the registration that
+      // carries a renderer.
+      if (!component?.implementation) {
+        const id =
+          (component as { definition?: { id?: unknown }; id?: unknown } | undefined)
+            ?.definition?.id ?? (component as { id?: unknown } | undefined)?.id;
+        const named = typeof id === "string" ? `"${id}"` : `at index ${index}`;
+        throw new Error(
+          (component as { renderer?: unknown } | undefined)?.renderer
+            ? `The entry ${named} in ViewProvider's \`components\` is a component ` +
+                `definition, not a registered component. A definition — from ` +
+                `\`defineComponent\` or a \`create*Definition\` helper — is the server's ` +
+                `half and belongs in the catalog you publish. The browser needs the ` +
+                `value \`defineHostComponent\` returns, which carries the renderer.`
+            : `The entry ${named} in ViewProvider's \`components\` has no renderer. ` +
+                `Each entry must be the value returned by \`defineHostComponent\`, or ` +
+                `one produced by \`ingestViews\`/\`ingestViewDirectory\`.`,
+        );
+      }
+      return component.implementation;
+    }),
+  ] as never[]);
+}
+
 export function ViewProvider({
   config,
   children,
@@ -154,58 +210,30 @@ export function ViewProvider({
   config: ViewConfig;
   children: ReactNode;
 }) {
+  // The catalog is reused while the registrations it was built from are the
+  // same objects under the same id, even when `config` itself is a new
+  // literal on every render. Since A2UI 0.11 a new catalog means a new
+  // surface, and a new surface remounts every component in it — a host
+  // writing `config={{ ... }}` inline would otherwise lose a table's sort on
+  // each render of the page around it.
+  const previous = useRef<
+    { id: string; sources: readonly unknown[]; catalog: Catalog<never> } | undefined
+  >(undefined);
   const value = useMemo<ViewContextValue>(() => {
     const uiCatalogId = config.uiCatalogId ?? `${config.catalogId}:ui`;
-    return {
-      config,
-      // Constructing the A2UI catalog is exactly the step a host previously had
-      // to do by hand. It happens here instead, from their registrations.
-      //
-      // `basicCatalog`'s primitives (Column, Row, ...) go first, not just the
-      // host's own components: the trusted executor's compiled surface
-      // messages always wrap a plan's components in a root `{component:
-      // "Column", children: [...]}` node, with no way for a host to opt out
-      // of that wrapper. Without Column registered, every composition fails
-      // to render — "Unknown component: Column" — regardless of how correct
-      // a host's own components are. Host components are listed after, so a
-      // host that deliberately registers its own `Column`/`Row` can still
-      // override the primitive (Map construction keeps the last entry for a
-      // given key).
-      catalog: new Catalog(uiCatalogId, [
-        ...basicCatalog.components.values(),
-        ...config.components.map((component, index) => {
-          // Checked here because the failure is otherwise invisible until a
-          // visitor loads the page: a missing `implementation` reaches A2UI as
-          // `undefined` and surfaces as "Cannot read properties of undefined
-          // (reading 'name')", which names nothing a host can act on.
-          //
-          // The mistake worth naming is registering a *definition* — what
-          // `defineComponent` and the `create*Definition` helpers return. Its
-          // shape is close enough to look right and it belongs on the server,
-          // in `componentDefinitions`. The browser wants the registration that
-          // carries a renderer.
-          if (!component?.implementation) {
-            const id =
-              (component as { definition?: { id?: unknown }; id?: unknown } | undefined)
-                ?.definition?.id ??
-              (component as { id?: unknown } | undefined)?.id;
-            const named = typeof id === "string" ? `"${id}"` : `at index ${index}`;
-            throw new Error(
-              (component as { renderer?: unknown } | undefined)?.renderer
-                ? `The entry ${named} in ViewProvider's \`components\` is a component ` +
-                  `definition, not a registered component. A definition — from ` +
-                  `\`defineComponent\` or a \`create*Definition\` helper — is the server's ` +
-                  `half and belongs in the catalog you publish. The browser needs the ` +
-                  `value \`defineHostComponent\` returns, which carries the renderer.`
-                : `The entry ${named} in ViewProvider's \`components\` has no renderer. ` +
-                  `Each entry must be the value returned by \`defineHostComponent\`, or ` +
-                  `one produced by \`ingestViews\`/\`ingestViewDirectory\`.`,
-            );
-          }
-          return component.implementation;
-        }),
-      ] as never[]),
-    };
+    const sources = config.components;
+    const kept = previous.current;
+    if (
+      kept &&
+      kept.id === uiCatalogId &&
+      kept.sources.length === sources.length &&
+      kept.sources.every((source, index) => source === sources[index])
+    ) {
+      return { config, catalog: kept.catalog };
+    }
+    const catalog = buildCatalog(uiCatalogId, config);
+    previous.current = { id: uiCatalogId, sources: [...sources], catalog };
+    return { config, catalog };
   }, [config]);
 
   // The compose session lives here rather than in whoever renders a surface,

@@ -4,6 +4,15 @@ All eleven public `@renderyes/*` packages release together at one version.
 [Changesets](https://github.com/changesets/changesets) generates per-package
 changelogs from the changeset files committed with each pull request.
 
+## 0.4.1
+
+Fixes 0.4.0, which installed two copies of `@a2ui/web_core` for any fresh
+consumer: `@a2ui/react` 0.17.1 and `@a2ui/markdown-it` 0.2.6, published after
+0.4.0 was tested, moved to `web_core` 0.18 while `@renderyes/react` allows 0.17.
+`@renderyes/react` now pins `@a2ui/react` 0.17.0 and `@a2ui/markdown-it` 0.2.5,
+and the install smoke test fails when RenderYes and the renderer load different
+copies. Use 0.4.1 rather than 0.4.0.
+
 ## 0.4.0
 
 For code that sits beside the server, such as an agent: `listActions`, a

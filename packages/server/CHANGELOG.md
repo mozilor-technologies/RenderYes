@@ -1,5 +1,15 @@
 # @renderyes/server
 
+## 0.4.1
+
+### Patch Changes
+
+- @renderyes/capability-catalog@0.4.1
+  - @renderyes/core@0.4.1
+  - @renderyes/data-runtime@0.4.1
+  - @renderyes/planner@0.4.1
+  - @renderyes/site-sdk@0.4.1
+
 ## 0.4.0
 
 ### Minor Changes

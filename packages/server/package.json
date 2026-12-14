@@ -3,7 +3,9 @@
   "version": "0.3.0",
   "description": "The backend a host runs: catalog/UI registries and the /compose pipeline behind @renderyes/react.",
   "license": "MIT",
-  "publishConfig": { "access": "public" },
+  "publishConfig": {
+    "access": "public"
+  },
   "repository": {
     "type": "git",
     "url": "git+https://github.com/mozilor-technologies/RenderYes.git",
@@ -14,7 +16,9 @@
     "url": "https://github.com/mozilor-technologies/RenderYes/issues"
   },
   "type": "module",
-  "engines": { "node": ">=22" },
+  "engines": {
+    "node": ">=22"
+  },
   "sideEffects": false,
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
@@ -52,8 +56,9 @@
     "@renderyes/site-sdk": "workspace:*"
   },
   "devDependencies": {
-    "@types/node": "^22.0.0",
     "@renderyes/starter-catalog": "workspace:*",
+    "@types/node": "^22.0.0",
+    "pg-mem": "3.0.14",
     "zod": "4.4.3"
   }
 }

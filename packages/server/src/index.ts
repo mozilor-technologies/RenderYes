@@ -177,6 +177,24 @@ export {
 
 export { createMemoryViewStore, type SavedView, type ViewStore } from "./views.js";
 export {
+  createPostgresCatalogStore,
+  createPostgresPlanCache,
+  createPostgresViewStore,
+  ensurePostgresSchema,
+  type PostgresCatalogStore,
+  type PostgresPlanCache,
+  type PostgresStoreOptions,
+  type PostgresViewStore,
+  type SqlClient,
+} from "./postgres.js";
+export {
+  MissingSettingsError,
+  assertStartupSettings,
+  checkStartupSettings,
+  requireSettings,
+  type StartupSettingsSource,
+} from "./startup.js";
+export {
   createMemoryActionConfirmationStore,
   DEFAULT_CONFIRMATION_TTL_MS,
   type ActionConfirmationRecord,
@@ -662,6 +680,11 @@ export interface ViewServerConfig<Session> {
    */
   unansweredLog?: UnansweredLogConfig;
   /**
+   * Environment variables the host's own code reads, for `assertStartupSettings`
+   * to check beside the ones this configuration names. Read by nothing else.
+   */
+  requireSettings?: readonly string[];
+  /**
    * Where published catalogs are recorded so a restart can replay them. Omit and
    * the registries are purely in-memory, as they always were.
    *
@@ -694,8 +717,9 @@ export interface ViewServerConfig<Session> {
 }
 
 export interface PlanCache {
-  get(key: string): PlanV3_1 | undefined;
-  set(key: string, plan: PlanV3_1): void;
+  /** May be asynchronous: a shared cache lives in a database. */
+  get(key: string): PlanV3_1 | undefined | Promise<PlanV3_1 | undefined>;
+  set(key: string, plan: PlanV3_1): void | Promise<void>;
 }
 
 /**
@@ -2176,6 +2200,7 @@ const VIEW_SERVER_CONFIG_KEYS: ReadonlySet<string> = new Set([
   "resolveViewOwner",
   "formatVisitorError",
   "unansweredLog",
+  "requireSettings",
   "catalogStore",
   "actionRuntimes",
   "actionConfirmations",
@@ -4065,7 +4090,7 @@ export function createViewServer<Session>(
     let plan: PlanV3_1 | undefined;
     if (cacheKey) {
       try {
-        plan = config.planCache?.get(cacheKey);
+        plan = await config.planCache?.get(cacheKey);
       } catch (cause) {
         console.error(`[compose:cache] planCache.get threw: ${String(cause)}`);
       }
@@ -4249,7 +4274,7 @@ export function createViewServer<Session>(
       // where retrying the model is worth the money.
       if (cacheKey) {
         try {
-          config.planCache?.set(cacheKey, plan);
+          await config.planCache?.set(cacheKey, plan);
         } catch (cause) {
           console.error(`[compose:cache] planCache.set threw: ${String(cause)}`);
         }

@@ -1393,6 +1393,10 @@ Six limits, all overridable:
   boot, §2.2. History, rollback, and deletion are built in; a host that needs
   tenant-specific catalog namespaces must enforce that policy around the store.
 - **Distributed persistence.** `createFileCatalogStore` and
-  `createFileViewStore` provide durable single-process storage. Multi-replica
-  deployments should implement `CatalogStore` and `ViewStore` over their own
-  database.
+  `createFileViewStore` provide durable single-process storage. For several
+  replicas, `createPostgresCatalogStore`, `createPostgresViewStore` and
+  `createPostgresPlanCache` take any client with `query(text, params)` — a
+  `pg` `Pool` — and create their tables on first use (`ensurePostgresSchema`
+  at boot to fail early). A host with another database implements
+  `CatalogStore`, `ViewStore` and `PlanCache`, whose `get`/`set` may be
+  asynchronous.

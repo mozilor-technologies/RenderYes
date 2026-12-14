@@ -123,6 +123,8 @@ export {
   capabilityTakesFreeText,
   componentKind,
   createSystemOnePlanProvider,
+  actionWordIn,
+  findActionCard,
   guardPrompt,
   isPresentationOnly,
   mergeIntoPlan,

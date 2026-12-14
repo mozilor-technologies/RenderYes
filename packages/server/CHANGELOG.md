@@ -1,5 +1,79 @@
 # @renderyes/server
 
+## 0.4.0
+
+### Minor Changes
+
+- 1daccca: Three hooks for code that sits beside the server, such as an agent.
+  `listActions(catalogId)` (and admin `GET /api/catalog/actions`) reports a
+  published catalog's actions with purpose, input schema, policy, whether a
+  runtime is bound, and which registered components' declared actions run
+  each — for proposing a change by showing the right card; nothing in it runs
+  one. `host.allowExecution` may answer `{ allowed: false, code, reason }` as
+  well as a boolean: the executor fails the request with that code, the
+  visitor is told the reason as written, and the audit line carries the code,
+  so a refusal can say "this step is not reached yet" instead of "rate
+  limited". `composeAgainstPublishedCatalogs` accepts a `traceId` so the
+  compose's model calls land under the caller's trace.
+- 46291e3: A compose that produced no view says why as a code and a need. Every
+  `ok: false` result, the `RUN_ERROR` event and a `data-unavailable`
+  `RUN_FINISHED` carry `unanswered: { code, needs }`: one of
+  `NO_SOURCE_FOR_FIELD`, `FILTER_NOT_SUPPORTED`, `AGGREGATE_NOT_SUPPORTED`,
+  `RESULT_INCOMPLETE`, `CHAIN_TOO_WIDE`, `VALUE_UNKNOWN`,
+  `AUTHENTICATION_REQUIRED`, `PERMISSION_DENIED`, `ACTION_NOT_VIEW`,
+  `OUT_OF_SCOPE`, `UPSTREAM_UNAVAILABLE`, `PLANNER_UNAVAILABLE`,
+  `NEEDS_ANSWER`, with one sentence naming what would have to change. Read
+  from the validator's issues, the executor's codes and the classifier's own
+  reason, never from the prose. `explainUnanswered` is exported. The same
+  entry goes to the owner's log: `listUnanswered(catalogId?)` and admin
+  `GET /api/unanswered`, configured by `unansweredLog` (in memory, 500
+  entries, prompts kept only with `keepPrompts`, `onEntry` for a host's own
+  store).
+- a8ffcce: Postgres stores and startup checks. `createPostgresCatalogStore`,
+  `createPostgresViewStore` and `createPostgresPlanCache` back the three stores
+  with Postgres through any client with `query(text, params)` — a `pg` `Pool` —
+  with no driver added; tables are created on first use, or at boot with
+  `ensurePostgresSchema`. `PlanCache.get` and `set` may now be asynchronous.
+  `requireSettings(names)` reads named environment variables or throws a
+  `MissingSettingsError` naming every missing one; `assertStartupSettings(config)`
+  and `checkStartupSettings` do the same for every variable a server
+  configuration names (each upstream credential, each provider's key, and the
+  configuration's own `requireSettings` list). The `init` service template calls
+  it before the server exists.
+- 55aa912: System One offers a card instead of a refusal when a prompt's change word
+  matches an action a surface component is registered to run. "Sign me up" on a
+  surface with a component whose declared action `runs` a catalog action
+  described as a sign-up now plans that component alone, with no data request,
+  and the visitor's press goes through the action gate as any press does,
+  confirmation included. The match is read from the component's own words (the
+  action's name, description and `runs` id), never from the prompt alone; a
+  change word no component is registered for is refused as before, and so is
+  one on a component that also needs data. Recorded as reason `action-card`.
+  `actionWordIn` and `findActionCard` are exported beside `guardPrompt`.
+
+### Patch Changes
+
+- 3a394e1: One request's rows can feed the next request's filter, in code. A filter
+  condition may say `valuesFrom: { requestId, field }` with `in` or `not-in`
+  instead of a `value`; the planning contract offers it, plan validation
+  refuses a reference to a missing request or a cycle, and the executor runs
+  requests in waves, substituting the distinct values from the source rows
+  before the dependent request runs. "Orders for the customers in region X"
+  is two requests and the model never sees an id. A source that failed fails
+  the dependent with `CHAIN_INPUT_FAILED`; more than
+  `DataExecutorOptions.maxChainedValues` distinct values (200 by default) is
+  `CHAIN_TOO_WIDE`; an incomplete source marks the dependent `truncated`; no
+  matching values settles as an empty result with no upstream call.
+- Updated dependencies [1daccca]
+- Updated dependencies [3a394e1]
+- Updated dependencies [3a394e1]
+- Updated dependencies [46291e3]
+  - @renderyes/data-runtime@0.4.0
+  - @renderyes/core@0.4.0
+  - @renderyes/capability-catalog@0.4.0
+  - @renderyes/planner@0.4.0
+  - @renderyes/site-sdk@0.4.0
+
 ## 0.3.0
 
 ### Minor Changes

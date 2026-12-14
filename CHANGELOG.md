@@ -4,6 +4,21 @@ All eleven public `@renderyes/*` packages release together at one version.
 [Changesets](https://github.com/changesets/changesets) generates per-package
 changelogs from the changeset files committed with each pull request.
 
+## 0.4.0
+
+For code that sits beside the server, such as an agent: `listActions`, a
+host veto that carries its own code and reason, a caller's `traceId` on
+compose, and `ViewThread` in `@renderyes/react` for a thread of cards fed
+from outside, one composed view per turn, revised in place. A compose that
+produced no view now says why as a fixed code and a need, with an owner's log
+of unanswered questions. Runtimes follow pages up to the row limit and say
+when a result is incomplete, and one request's rows can narrow the next
+request's filter in code. `@renderyes/server` gains Postgres-backed stores and
+a startup check that stops at boot on a missing setting. System One offers a
+registered action's card instead of refusing a matching change word.
+`@renderyes/react` moves to A2UI 0.17. See each package's changelog for
+details.
+
 ## 0.3.0
 
 Actions: a visitor's press on a rendered component can reach the host and run

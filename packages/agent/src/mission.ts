@@ -65,6 +65,22 @@ export interface MissionConfig<Session> {
   stuckAfterTurns?: number;
   /** Told to the model once every step is done, in place of the steps. */
   afterwards?: string;
+  /**
+   * The card for a yes/no or choice question the model asks, so the page can
+   * show the answers as buttons. A button sends its answer as the person's
+   * next message, which code reads before the model does.
+   */
+  askCard?: (ask: {
+    field: string;
+    expect: "yes_no" | "choice";
+    options: string[];
+    /**
+     * Set once the person's next message has come, to draw the card answered
+     * in its place: `answer` is the option it was read as, absent when it was
+     * not an answer. The agent sets the card's id.
+     */
+    closed?: { answer?: string };
+  }) => AgentCard | undefined;
 }
 
 /** What is saved with the conversation between turns. */
@@ -82,6 +98,8 @@ export interface WaitingQuestion {
   field: string;
   expect: "yes_no" | "email" | "choice";
   options?: string[];
+  /** The id of the question's card, when one was drawn. */
+  cardId?: string;
 }
 
 export type StepStatus = "done" | "put-off" | "open" | "locked";
@@ -236,7 +254,8 @@ const BUILTIN_SPECS: Record<string, ModelToolSpec> = {
     name: "ask",
     description:
       "Say you are asking the person for one value, so their next message is read for it. " +
-      "Write the question yourself in your reply.",
+      "Write the question yourself in your reply. A yes_no question may name its two " +
+      "answers in `options`, the yes one first.",
     inputSchema: {
       type: "object",
       additionalProperties: false,
@@ -306,15 +325,17 @@ export class MissionTurn<Session> {
     return this.record.active && this.progress().complete;
   }
 
-  /** Runs before the model sees the message: the waiting question, then the host's reader. */
-  readMessage(text: string): void {
-    if (this.finished) {
-      delete this.record.waiting;
-      return;
-    }
+  /**
+   * Runs before the model sees the message: the waiting question, then the
+   * host's reader. Returns the question that message closed, with the option
+   * it was read as, so its card can be drawn answered.
+   */
+  readMessage(text: string): { question: WaitingQuestion; answer?: string } | undefined {
     const waiting = this.record.waiting;
+    delete this.record.waiting;
+    if (this.finished) return waiting && { question: waiting };
+    let answer: string | undefined;
     if (waiting) {
-      delete this.record.waiting;
       const value = readAnswer(waiting, text);
       if (value !== undefined) {
         const problems = this.change({ [waiting.field]: value });
@@ -322,11 +343,18 @@ export class MissionTurn<Session> {
           this.notes.push(
             `The person's last message was read as ${waiting.field} = ${JSON.stringify(value)}.`,
           );
+          answer =
+            value === true
+              ? (waiting.options?.[0] ?? "Yes")
+              : value === false
+                ? (waiting.options?.[1] ?? "No")
+                : String(value);
         }
       }
     }
     const read = this.prepared.config.readFirst?.(text, this.record.state);
     if (read && typeof read === "object") this.change(read);
+    return waiting && { question: waiting, ...(answer !== undefined ? { answer } : {}) };
   }
 
   /** Tools the model may see right now, by name. */
@@ -387,6 +415,16 @@ export class MissionTurn<Session> {
         }
         if (args.expect === "choice" && !Array.isArray(args.options)) {
           return { ok: false, output: { error: "A choice needs its options." } };
+        }
+        if (
+          args.expect === "yes_no" &&
+          Array.isArray(args.options) &&
+          args.options.length !== 2
+        ) {
+          return {
+            ok: false,
+            output: { error: "A yes_no question names two answers, the yes one first." },
+          };
         }
         this.record.waiting = {
           field,
@@ -520,6 +558,10 @@ const EMAIL = /[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/;
 /** Reads an answer to a waiting question, or undefined when the message is not one. */
 export function readAnswer(question: WaitingQuestion, text: string): unknown {
   if (question.expect === "yes_no") {
+    const said = text.trim().toLowerCase();
+    const [yes, no] = question.options ?? [];
+    if (yes?.toLowerCase() === said) return true;
+    if (no?.toLowerCase() === said) return false;
     if (YES.test(text)) return true;
     if (NO.test(text)) return false;
     return undefined;

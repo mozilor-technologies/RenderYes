@@ -192,6 +192,13 @@ createAgent({
   state in place of the steps. `MISSION_PROGRESS` reports `complete: true`, so
   the page can put the step rail away. A finished mission is never marked
   stuck.
+- `askCard({ field, expect, options })` draws a yes/no or choice question as
+  buttons. A button sends its answer as the person's next message, which code
+  reads before the model does; an email question gets no card. A yes/no
+  question shows Yes and No unless the model names its own two labels, the yes
+  one first. When the next message comes, `askCard` is called again with
+  `closed: { answer }` (the option it was read as, if any), and that card takes
+  the question's place, live and when restored.
 - `readFirst(text, state)` reads a message before the model does.
 - `agent.missionAllows({ session, actionId, conversationId? })` says whether
   a step-gated action may run, from the conversation the press came from when

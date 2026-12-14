@@ -199,13 +199,30 @@ export async function runTurn<Session>(
 
   const { input, mission } = turn;
   // A waiting question or the host's reader gets the message before the model.
-  if (mission && input.kind === "message") mission.readMessage(input.text);
+  const closed =
+    mission && input.kind === "message" ? mission.readMessage(input.text) : undefined;
+  const closedCards: AgentCard[] = [];
+  const askCard = mission?.prepared.config.askCard;
+  if (closed?.question.cardId && askCard && closed.question.expect !== "email") {
+    try {
+      const card = askCard({
+        field: closed.question.field,
+        expect: closed.question.expect,
+        options: closed.question.options ?? ["Yes", "No"],
+        closed: closed.answer !== undefined ? { answer: closed.answer } : {},
+      });
+      if (card) closedCards.push({ ...card, id: closed.question.cardId });
+    } catch (error) {
+      settings.reportError(error);
+    }
+  }
   const userMessage: AgentMessage =
     input.kind === "message"
       ? {
           role: "user",
           text: input.text,
           ...(input.page ? { page: input.page } : {}),
+          ...(closedCards.length ? { cards: closedCards } : {}),
           at: Date.now(),
         }
       : {
@@ -217,8 +234,8 @@ export async function runTurn<Session>(
         };
   // Saved before the model runs, so a failed turn still keeps what was asked.
   await save([userMessage]);
-  if (input.kind === "event") {
-    for (const card of input.cards ?? []) send({ type: "CARD", card });
+  for (const card of input.kind === "event" ? (input.cards ?? []) : closedCards) {
+    send({ type: "CARD", card });
   }
 
   /** Sends where the mission stands, and the pinned card when the state changed. */
@@ -420,7 +437,26 @@ async function runTool<Session>(
   const { mission } = turn;
   if (mission?.isBuiltin(call.name)) {
     const outcome = mission.runBuiltin(call.name, call.input);
-    return { result: { id: call.id, name: call.name, ...outcome }, cards: [] };
+    const cards: AgentCard[] = [];
+    const asked = call.name === "ask" && outcome.ok ? mission.record.waiting : undefined;
+    const askCard = mission.prepared.config.askCard;
+    if (asked && asked.expect !== "email" && askCard) {
+      try {
+        const card = askCard({
+          field: asked.field,
+          expect: asked.expect,
+          options: asked.options ?? ["Yes", "No"],
+        });
+        if (card) {
+          const id = `ask-${globalThis.crypto.randomUUID()}`;
+          asked.cardId = id;
+          cards.push({ ...card, id });
+        }
+      } catch (error) {
+        settings.reportError(error);
+      }
+    }
+    return { result: { id: call.id, name: call.name, ...outcome }, cards };
   }
   const entry = prepared.byName.get(call.name);
   if (!entry) return fail({ error: `There is no tool named "${call.name}".` });
@@ -530,7 +566,7 @@ export function trimHistory(messages: AgentMessage[], turns: number): AgentMessa
 function withoutCards(messages: AgentMessage[]): AgentMessage[] {
   return messages.map((message) => {
     if (message.role === "tool") return { ...message, cards: [] };
-    if (message.role === "event" && message.cards) {
+    if ((message.role === "event" || message.role === "user") && message.cards) {
       const { cards: _cards, ...rest } = message;
       return rest;
     }

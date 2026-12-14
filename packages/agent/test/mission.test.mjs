@@ -257,6 +257,112 @@ test("a typed answer to a waiting question fills the state before the model runs
   assert.equal((await store.get(id)).mission.waiting, undefined);
 });
 
+test("askCard turns a question into answer buttons, and a pressed answer is read like typing", async () => {
+  const askCard = ({ field, options, closed }) => ({
+    id: `ask-${field}`,
+    surfaceId: "ask",
+    messages: [{ options, ...(closed ? { closed: true, answer: closed.answer } : {}) }],
+    pinned: false,
+  });
+  const { agent, store } = setup({
+    mission: { startsActive: true, askCard },
+    rounds: [
+      [call("q", "ask", { field: "plan", expect: "choice", options: ["free", "team"] })],
+      [text("Which plan?")],
+      [call("y", "ask", { field: "agreed", expect: "yes_no" })],
+      [text("Agree?")],
+      [call("e", "ask", { field: "email", expect: "email" })],
+      [text("Your email?")],
+    ],
+  });
+  const cardsOf = (events) =>
+    events
+      .filter((event) => event.type === "CARD" && event.card.surfaceId === "ask")
+      .map((event) => event.card);
+  const first = await turn(agent, { text: "hi" });
+  const id = first[0].conversationId;
+  assert.deepEqual(cardsOf(first)[0].messages[0].options, ["free", "team"]);
+
+  const second = await turn(agent, { text: "team", conversationId: id });
+  assert.equal((await store.get(id)).mission.state.plan, "team", "the pressed answer");
+  const [answered, next] = cardsOf(second);
+  assert.equal(answered.id, cardsOf(first)[0].id, "drawn again in the question's place");
+  assert.deepEqual(answered.messages[0], {
+    options: ["free", "team"],
+    closed: true,
+    answer: "team",
+  });
+  assert.deepEqual(next.messages[0].options, ["Yes", "No"]);
+
+  const third = await turn(agent, { text: "Yes", conversationId: id });
+  assert.equal((await store.get(id)).mission.state.agreed, true);
+  assert.deepEqual(
+    cardsOf(third).map((card) => card.messages[0].answer),
+    ["Yes"],
+    "the yes/no card answered; an email is typed, so no new buttons",
+  );
+
+  const restored = await (
+    await agent.handle(
+      new Request(`http://host/api/agent/conversation?id=${id}`, {
+        headers: { "x-user": "ana" },
+      }),
+    )
+  ).json();
+  const asked = restored.items.filter((item) => item.card?.surfaceId === "ask");
+  assert.deepEqual(
+    asked.map((item) => item.card.messages[0].answer),
+    ["team", "Yes"],
+    "each question once, answered, where it was asked",
+  );
+});
+
+test("a yes/no question may name its own two answers, and they are read", async () => {
+  const askCard = ({ field, options }) => ({
+    id: `ask-${field}`,
+    surfaceId: "ask",
+    messages: [{ options }],
+    pinned: false,
+  });
+  const { agent, model, store } = setup({
+    mission: { startsActive: true, askCard },
+    rounds: [
+      [
+        call("bad", "ask", {
+          field: "agreed",
+          expect: "yes_no",
+          options: ["Yes", "No", "Maybe"],
+        }),
+        call("y", "ask", {
+          field: "agreed",
+          expect: "yes_no",
+          options: ["I agree", "Not yet"],
+        }),
+      ],
+      [text("Do you agree?")],
+      [text("Thanks.")],
+    ],
+  });
+  const first = await turn(agent, { text: "hi" });
+  const id = first[0].conversationId;
+  const [refused] = model.calls[1].messages.at(-1).results;
+  assert.match(refused.output.error, /two answers/);
+  const card = first.find(
+    (event) => event.type === "CARD" && event.card.surfaceId === "ask",
+  );
+  assert.deepEqual(card.card.messages[0].options, ["I agree", "Not yet"]);
+
+  await turn(agent, { text: "I agree", conversationId: id });
+  assert.equal((await store.get(id)).mission.state.agreed, true);
+  assert.equal(
+    readAnswer(
+      { field: "agreed", expect: "yes_no", options: ["I agree", "Not yet"] },
+      "not yet",
+    ),
+    false,
+  );
+});
+
 test("readFirst understands a message before the model, and bad readings are dropped", async () => {
   const { agent, store } = setup({
     mission: {

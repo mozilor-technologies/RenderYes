@@ -999,6 +999,9 @@ export function visibleThread(messages: AgentMessage[]): ThreadItem[] {
       for (const card of message.cards ?? []) addCard(card, message.at);
     } else if (message.text) {
       items.push({ role: message.role, text: message.text, at: message.at });
+      if (message.role === "user") {
+        for (const card of message.cards ?? []) addCard(card, message.at);
+      }
     }
   }
   return items;

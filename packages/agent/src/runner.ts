@@ -40,6 +40,8 @@ export type AgentMessage =
       text: string;
       /** Where the person was when they wrote it, as the host described it. */
       page?: string;
+      /** An answered question's card, drawn again in its place. Never sent to the model. */
+      cards?: AgentCard[];
       at: number;
     }
   | { role: "assistant"; text: string; toolCalls: ToolCallRecord[]; at: number }

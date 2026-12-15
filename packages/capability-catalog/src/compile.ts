@@ -4,6 +4,7 @@ import type {
   CapabilityCatalog,
   CapabilityDescriptor,
   CapabilitySupport,
+  DataTypeDescriptor,
   JsonSchema,
   ResultShape,
 } from "./schema.js";
@@ -355,7 +356,10 @@ export function createPlannerManifest(catalog: CapabilityCatalog): PlannerManife
     catalogVersion: catalog.version,
     catalogHash: hashCapabilityCatalog(catalog),
     description: catalog.description,
-    dataTypes: catalog.dataTypes,
+    // `sensitive` is a fact about who may read a value, not about what it
+    // means, so the planner is shown the fields without it. A catalog that
+    // flags nothing produces exactly the manifest it did before.
+    dataTypes: catalog.dataTypes.map(withoutSensitiveMarks),
     capabilities: catalog.capabilities.map((capability) => ({
       id: capability.id,
       version: capability.version,
@@ -377,6 +381,21 @@ export function createPlannerManifest(catalog: CapabilityCatalog): PlannerManife
       toDataTypeId: relationship.to.dataTypeId,
       cardinality: relationship.cardinality,
     })),
+  };
+}
+
+function withoutSensitiveMarks(dataType: DataTypeDescriptor): DataTypeDescriptor {
+  if (!Object.values(dataType.fields).some((field) => field.sensitive !== undefined)) {
+    return dataType;
+  }
+  return {
+    ...dataType,
+    fields: Object.fromEntries(
+      Object.entries(dataType.fields).map(([path, { sensitive: _sensitive, ...field }]) => [
+        path,
+        field,
+      ]),
+    ),
   };
 }
 

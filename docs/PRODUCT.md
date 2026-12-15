@@ -246,13 +246,67 @@ The non-goal below stands as written — nothing here is _automatic_. A write
 happens only because the visitor pressed, and confirmed where the owner asked
 them to.
 
+### The model may read the signed-in user's own approved data (2026-12-14)
+
+Until this decision the model only planned: it chose what to fetch and which component shows it, and
+never saw a row. That kept it out of every privacy question, and it also meant the runtime could show a
+result but never explain one. A user who asks "why did my consent rate drop last week?" got a chart and
+no answer. A runtime that helps a user finish a task has to be able to answer that, so the shape
+below lets it, within limits code enforces.
+
+**What changed.** An owner may mark a capability **model-readable**. For that capability only, the server
+may hand the model the rows a request returned, so the model can explain them in words. It is off by
+default, decided per capability (per resource) in the catalog review, never by a request or a prompt.
+
+**What the model gets, decided by code:**
+
+- Only the rows of a capability the owner marked model-readable, fetched through the executor as any
+  request is: identity and account keys injected from the session, so the rows are the signed-in user's
+  own and no more. A public capability may be model-readable too — it holds no account's data — so a
+  site can explain its public content to a visitor who has not signed in.
+- Never a field marked `sensitive: true` (visitor IPs, emails, tokens, anything the owner flags). Code
+  removes them before the model sees anything, and the review suggests the flag for fields that look like
+  emails, IP addresses or secrets.
+- Never a query that names a field outside that same list — a `sensitive` one, or one the catalog never
+  declared — in a filter, sort, grouping, count or projection, which could read it back indirectly. Counts and other aggregates the query asks for are computed by code, over approved
+  fields, so the model is handed figures rather than left to work them out.
+- Never more than a capped number of rows and characters per request, set by the owner.
+- Always as quoted data, in an envelope that says it is untrusted content. Text inside a record is never
+  read as an instruction to the runtime, the same rule as pasted text.
+
+**What did not change.**
+
+- The model still never sets identity, never holds credentials, and never fetches on its own. It reads
+  what the executor already fetched for this user.
+- Nothing changes without the user's press and, where the owner asks, their confirmation. Reading data
+  gives the model no new way to act.
+- Facts must still trace to approved sources. An explanation may cite only values present in the rows it
+  was given; the runtime marks it as written by the model, and a host can check its numbers against the
+  rows (`checkGroundedNumbers`).
+- Nothing is stored, indexed or used for training by the runtime. Rows are sent per request, for that
+  request, and dropped.
+
+**What the owner owns.** Turning a capability model-readable sends that user's rows to the owner's model
+provider. That is the owner's decision and the owner's disclosure: their provider's retention and
+training terms, and their privacy policy. The runtime cannot make it for them, so it defaults to off.
+
+**What an agent beside the server gets.** Server-side code, such as an agent, may list which capabilities
+and fields are model-readable (`listModelReadable`) and read a request's approved rows for the signed-in
+user (`readForModel`). Both are server methods, not visitor routes, so it can explain without calling the owner's APIs itself.
+
+**Non-goal amended.** "Private user-data ingestion" stays a non-goal: the runtime does not collect, index
+or keep a user's data. Reading the signed-in user's own approved rows for the request they made is not
+ingestion.
+
 ## Explicit non-goals
 
 - Arbitrary generated JS/HTML/CSS/React at runtime.
 - Automatic form submission, purchase, application, or account modification.
   A visitor's own press on a registered action, confirmed where the policy
   asks, is not automatic — see the decision record above.
-- Private user-data ingestion; cross-site autonomous research.
+- Private user-data ingestion; cross-site autonomous research. Reading the
+  signed-in user's own approved rows for the request they made is not
+  ingestion — see the decision record above.
 - Replacing the host's CMS, navigation, or search.
 - Mandatory visitor accounts (anonymous local save comes first).
 - Frozen saved copies of business data (save intent, resolve fresh).

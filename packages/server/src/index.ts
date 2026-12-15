@@ -76,7 +76,7 @@ import {
   type ExtractedValues,
   type WebsiteAddressOptions,
 } from "@renderyes/core";
-import type { PlanV3_1 } from "@renderyes/core";
+import type { JsonValue, PlanV3_1, QuerySpec } from "@renderyes/core";
 import {
   createModelPlanProvider,
   createScriptedPlanProvider,
@@ -161,6 +161,25 @@ import {
   type ModelCallEvent,
   type ModelCallObserver,
 } from "./observability.js";
+import {
+  buildModelRead,
+  modelReadLimits,
+  modelReadableFields,
+  unreadableQueryFields,
+  type ModelReadResult,
+  type ModelReadableSummary,
+} from "./model-read.js";
+export {
+  checkGroundedNumbers,
+  DEFAULT_MODEL_READ_CHARACTERS,
+  DEFAULT_MODEL_READ_ROWS,
+  type GroundedNumbersResult,
+  type ModelReadableField,
+  type ModelReadableSummary,
+  type ModelReadRefusal,
+  type ModelReadResult,
+  type ModelReadSuccess,
+} from "./model-read.js";
 import {
   createUnansweredLog,
   explainUnanswered,
@@ -1930,6 +1949,36 @@ export interface ViewServer<Session> {
    * each would need. All catalogs, or one. See `ViewServerConfig.unansweredLog`.
    */
   listUnanswered(catalogId?: string): UnansweredEntry[];
+  /**
+   * The capabilities whose rows a model may read (`policy.modelReadable`),
+   * with the fields it may see and the caps: for code beside the server, such
+   * as an agent, that describes them to a model as tools. Input schemas are
+   * included, so this is an operator-side call.
+   */
+  listModelReadable(catalogId: string): ModelReadableSummary[];
+  /**
+   * Runs one request of a model-readable capability for the signed-in user and
+   * returns its rows rebuilt for a model: only the data type's declared
+   * fields, never a `sensitive` one, capped, and wrapped as quoted untrusted
+   * content (`modelText`). Identity comes from the session exactly as in a
+   * compose; a param naming a session key is refused, and so is a query
+   * naming any field outside that same list. Nothing here calls a model — the
+   * caller writes the explanation, and may check its figures with
+   * `checkGroundedNumbers` (docs/PRODUCT.md, 2026-12-14).
+   *
+   * Not gated by `allowCompose`: that hook bounds what a compose spends on
+   * model calls, and this makes none. It is a library method with no visitor
+   * route, called by the host's own code, which decides when; a host that
+   * calls it from a visitor-facing endpoint of its own rate-limits that
+   * endpoint. `host.allowExecution` still applies to the read itself.
+   */
+  readForModel(input: {
+    catalogId: string;
+    capabilityId: string;
+    params?: Record<string, JsonValue>;
+    query?: QuerySpec;
+    request: unknown;
+  }): Promise<ModelReadResult>;
   getCoverageReport(catalogId: string): CoverageReport;
   /**
    * Everything this server can verify about an install without calling a
@@ -5427,6 +5476,129 @@ export function createViewServer<Session>(
     }));
   }
 
+  function listModelReadable(catalogId: string): ModelReadableSummary[] {
+    const registered = store.get(catalogId);
+    if (!registered) {
+      throw catalogUnavailableError(catalogId, "capability");
+    }
+    return registered.catalog.capabilities.flatMap((capability) => {
+      if (!capability.policy.modelReadable) return [];
+      const dataType = registered.catalog.dataTypes.find(
+        (type) => type.id === capability.output.dataTypeId,
+      );
+      if (!dataType) return [];
+      return [
+        {
+          capabilityId: capability.id,
+          purpose: capability.purpose,
+          inputSchema: capability.inputSchema as Record<string, unknown>,
+          authentication: capability.policy.authentication,
+          shape: capability.output.shape,
+          fields: modelReadableFields(dataType),
+          ...modelReadLimits(capability),
+        },
+      ];
+    });
+  }
+
+  async function readForModel(payload: {
+    catalogId: string;
+    capabilityId: string;
+    params?: Record<string, JsonValue>;
+    query?: QuerySpec;
+    request: unknown;
+  }): Promise<ModelReadResult> {
+    const { catalogId, capabilityId } = payload;
+    const refused = (code: string, reason: string): ModelReadResult => ({
+      ok: false,
+      catalogId,
+      capabilityId,
+      code,
+      reason,
+    });
+    const registered = store.get(catalogId);
+    if (!registered) {
+      throw catalogUnavailableError(catalogId, "capability");
+    }
+    const capability = registered.catalog.capabilities.find(
+      (entry) => entry.id === capabilityId,
+    );
+    // The same answer for an unknown capability as for one the owner never
+    // approved: neither may be read, and telling them apart tells a caller
+    // which ids exist.
+    if (!capability || !capability.policy.modelReadable) {
+      return refused(
+        "NOT_MODEL_READABLE",
+        "The owner has not approved this data for a model to read.",
+      );
+    }
+    const dataType = registered.catalog.dataTypes.find(
+      (type) => type.id === capability.output.dataTypeId,
+    );
+    if (!dataType) {
+      return refused("NOT_MODEL_READABLE", "This data has no declared fields to read.");
+    }
+    // The query is held to the allowlist the rows are rebuilt from, before
+    // anything is fetched: naming a field is a way to read it.
+    const unreadable = unreadableQueryFields(dataType, payload.query);
+    if (unreadable.sensitive.length > 0) {
+      return refused(
+        "SENSITIVE_FIELD_IN_QUERY",
+        "A field the owner marked sensitive cannot be filtered, sorted, grouped or counted for a model.",
+      );
+    }
+    if (unreadable.undeclared.length > 0) {
+      return refused(
+        "UNDECLARED_FIELD_IN_QUERY",
+        "A query for a model may name only the fields this data declares.",
+      );
+    }
+    const params = payload.params ?? {};
+    // Identity comes from the session, never from the caller. The executor
+    // would inject the session's value regardless; refusing here makes the
+    // attempt visible instead of silently overriding it.
+    const identityKeys = capability.requiredSessionKeys.filter((key) => key in params);
+    if (identityKeys.length > 0) {
+      return refused(
+        "IDENTITY_IN_PARAMS",
+        "Identity is set by the server from the session, not by the request.",
+      );
+    }
+    const session = await config.resolveSession(payload.request);
+    const result = await executionContext.run({ request: payload.request, session }, () =>
+      executeDataRequest({
+        request: {
+          requestId: `model-read-${capability.id}`,
+          capabilityId: capability.id,
+          params,
+          ...(payload.query ? { query: payload.query } : {}),
+        },
+        dataCatalog: {
+          id: registered.catalogId,
+          version: registered.version,
+          hash: registered.catalogHash,
+        },
+        catalog: registered.catalog,
+        runtimes: registered.runtimes,
+        session,
+        host: config.host,
+      }),
+    );
+    if (!result.ok) {
+      return refused(result.error.code, visitorRequestError(result.error));
+    }
+    return buildModelRead({
+      catalogId,
+      capability,
+      dataType,
+      ...(payload.query ? { query: payload.query } : {}),
+      data: result.data,
+      sourceTruncated: result.provenance.truncated === true,
+      sourceIds: result.provenance.sources.map((source) => source.sourceId),
+      fetchedAt: result.provenance.freshness.asOf,
+    });
+  }
+
   async function runAction(payload: RunActionInput): Promise<ActionResult> {
     const { catalogId, actionId, origin } = payload;
     const refused = (code: string, hostReason?: string): ActionResult => ({
@@ -5595,6 +5767,8 @@ export function createViewServer<Session>(
   return {
     runAction,
     listActions,
+    listModelReadable,
+    readForModel,
     listUnanswered,
     classifyOperations,
     suggestSemanticTypes,

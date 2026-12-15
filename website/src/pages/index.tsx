@@ -134,10 +134,12 @@ export default function Home(): ReactNode {
               {PIPELINE}
             </CodeBlock>
             <p className={styles.note}>
-              The model chooses <em>what to show</em>. It never sees a row, never
-              holds a credential, and never sets an identity parameter — those are
-              declared in your catalog and injected server-side. The blast radius
-              of a bad generation is a layout you can undo, not data you cannot
+              The model chooses <em>what to show</em>. It never holds a credential
+              and never sets an identity parameter — those are declared in your
+              catalog and injected server-side — and it sees no row unless you mark
+              that capability model-readable, and then only the signed-in
+              visitor&apos;s own approved, non-sensitive fields. The blast radius of a
+              bad generation is a layout you can undo, not data you cannot
               un-leak.
             </p>
           </div>

@@ -146,6 +146,12 @@ export const LIBRARY_ONLY_METHODS: readonly string[] = Object.freeze([
   // stored publish against a running server — which is not a read, and not
   // idempotent from the perspective of anyone mid-compose.
   "restorePublishedCatalogs",
+  // Server-side reads for a model (docs/PRODUCT.md, 2026-12-14). They return
+  // rows meant for the caller's own model call — an agent embedding the server
+  // — and a browser has no model of its own to hand them to. Routing them
+  // would add a second way to fetch rows next to compose for no visitor need.
+  "listModelReadable",
+  "readForModel",
 ]);
 
 /**

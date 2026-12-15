@@ -910,6 +910,79 @@ the capability catalog and which components can render it. Anything with
 to draw with — that report is the fastest way to find the next component worth
 writing.
 
+### Letting a model read the user's own data
+
+By default a model only plans: it never sees a row. To let one explain a
+result in words ("which of my cookies are uncategorised?"), mark the
+capability **model-readable** in the catalog and flag the fields that must never
+reach a model:
+
+```ts
+// In the reviewed catalog, before publishing:
+capability.policy.modelReadable = { maximumRows: 50, maximumCharacters: 12_000 };
+dataType.fields.visitorIp = { label: "Visitor IP", semanticType: "text", sensitive: true };
+```
+
+Then, server-side — an agent, or your own explain step — read a request's rows
+for the signed-in visitor and hand them to your model:
+
+```ts
+const read = await renderYesServer.readForModel({
+  catalogId: "consent",
+  capabilityId: "cookies.list",
+  query: { filter: { combine: "all", conditions: [{ field: "category", operator: "eq", value: "uncategorised" }] } },
+  request, // the visitor's request: the session is resolved from it, as in a compose
+});
+if (read.ok) {
+  const answer = await yourModel(`${read.modelText}\n\nQuestion: ${question}`);
+  const { grounded, unsupported } = checkGroundedNumbers(answer, read.rows);
+}
+```
+
+What the model receives is decided by code:
+
+- Only the data type's **declared** fields, never one marked `sensitive`. The
+  rows are rebuilt from that list, so a key your API returns that the catalog
+  never declared does not ride along.
+- Only the signed-in visitor's own rows: identity is injected from the session
+  exactly as in a compose, and a `params` key naming a session key is refused
+  (`IDENTITY_IN_PARAMS`). The executor's usual gates apply — authentication,
+  permissions, the host veto, params and query validation.
+- A query held to that same list. Naming a field is a way to read it ("count
+  the rows whose email is x" answers one or zero), so a filter, sort, grouping,
+  aggregate or projection may name only a declared, non-sensitive field:
+  a `sensitive` one is refused with `SENSITIVE_FIELD_IN_QUERY`, even if it is
+  listed as filterable, and anything else with `UNDECLARED_FIELD_IN_QUERY`. A
+  sort or projection may also name a column the same query computes. A
+  grouped or aggregated query is handed to the model as its group keys and one
+  column per aggregate, computed by code: ask for
+  `{ groupBy: ["category"], aggregates: [{ op: "count", as: "cookies" }] }` and
+  the model gets the counts instead of working them out.
+- At most `maximumRows` rows (default 20) and `maximumCharacters` characters
+  (default 8,000); `truncated` says when the caps or the source cut it short.
+- As `modelText`: one quoted block, preceded by a line telling the model it is
+  data, not instructions. Text inside a record cannot close the block.
+
+A capability without `modelReadable` answers `NOT_MODEL_READABLE`, and so does
+an unknown id. `listModelReadable(catalogId)` lists what may be read, with the
+fields and caps, for describing it to a model as a tool. `checkGroundedNumbers`
+is a heuristic: it flags any number in the explanation that no row value
+accounts for, including figures the model derived. It cannot tell a right
+number from a wrong one that is also in the rows — "which lasts longest?" can
+be answered with a real but smaller value — so answer superlatives and totals
+with a query (`sort` plus `limit: 1`, or an aggregate) and let the model only
+phrase the result.
+
+`readForModel` is not gated by `allowCompose`: that hook bounds what a compose
+spends on model calls, and a read makes none. It has no visitor route; your own
+code decides when to call it, so rate-limit the endpoint you call it from.
+`host.allowExecution` still applies to the read.
+
+Turning a capability model-readable sends that visitor's rows to your model
+provider. Check its retention and training terms and say so in your privacy
+policy: that is the reason it is off by default (`docs/PRODUCT.md`,
+2026-12-14).
+
 ## 5. Verify end to end
 
 `packages/server/test/server.test.mjs`, in the source repository, is a runnable
@@ -1386,6 +1459,12 @@ Six limits, all overridable:
   `openapi.resolveHeaders` can scope each upstream call to the visitor's
   session. GraphQL mutations and a review-app
   step for approving actions are not built.
+- **Model-readable data.** A model may read a `modelReadable` capability's
+  declared, non-sensitive fields for the signed-in visitor, capped
+  (§4 "Letting a model read the user's own data"). The runtime does not make
+  the explanation's model call itself, and the OpenAPI review does not yet
+  suggest `sensitive` for a field or set `modelReadable` from the decisions
+  file: set both on the compiled catalog before publishing.
 - **Multi-tenant catalog namespaces.** `createCapabilityCatalogStore` and
   `createSiteCatalogStore` are in-memory because a published capability holds a
   live executor closure. Durability is

@@ -1,8 +1,19 @@
 # Changelog
 
-All eleven public `@renderyes/*` packages release together at one version.
+All twelve public `@renderyes/*` packages release together at one version.
 [Changesets](https://github.com/changesets/changesets) generates per-package
 changelogs from the changeset files committed with each pull request.
+
+## 0.5.0
+
+Adds `@renderyes/agent`, a twelfth package: a conversation agent that calls the
+owner's tools and shows RenderYes views as cards, with a guided mission mode,
+tools that run only on the person's press, per-turn records, limits, and
+Postgres stores. A model may now read the signed-in user's own approved data:
+an owner marks a capability `modelReadable` and flags fields `sensitive`, and
+`readForModel` returns only approved, non-sensitive rows, quoted as untrusted
+data; the runtime itself makes no model call. `@renderyes/react` keeps a view's
+identity when it is revised in place. See each package's changelog for details.
 
 ## 0.4.1
 

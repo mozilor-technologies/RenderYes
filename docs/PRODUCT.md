@@ -298,12 +298,48 @@ user (`readForModel`). Both are server methods, not visitor routes, so it can ex
 or keep a user's data. Reading the signed-in user's own approved rows for the request they made is not
 ingestion.
 
+### The agent: a conversation that uses the site's own tools (2026-12-15)
+
+Until now a visitor stated one goal and RenderYes composed a view; chat was
+only a way to build and revise that view. `@renderyes/agent` adds a second way
+in, for owners who want it: a conversation, with a model that calls the
+owner's tools and shows RenderYes views as cards. It is an alternative to
+composing views, not a replacement, and a site without it works as before.
+
+**What the model may see.** The agent's model sees what the owner's tools
+return. Which tools it has, and so which data it can reach, is the owner's
+decision when the agent is set up. Views shown as cards never reach the model:
+it is told which components were shown, not the values in them.
+
+**How it may change things.** A tool that changes state does so in one of two
+ways, chosen per tool by the owner. A tool that creates, deletes, publishes,
+sends or charges must use `confirm`. A typed request is enough only for a
+change the person can undo. With `confirm`, it runs only on the
+visitor's press of a confirm card, with the input the card showed, and at most
+once. Without it, it runs when the model calls it, which the model is told to
+do only when the person asked for that change. Every tool call is recorded with
+its input, output and outcome. Changes may move to registered actions later,
+through the same gate as a component's press.
+
+**What is kept, and who decides.** Conversations and per-turn records are
+stored so a thread can be restored and the owner can review it. Who may read
+them (`requireAdmin`, and `onAdminAccess` to be told of every read), how long
+they are kept (`deleteBefore`), and what the visitor agrees to (an explicit
+opt-in, or terms accepted by taking part) are the owner's policy. The
+analytics feed carries no content unless the owner turns it on.
+
+What did not change: the planner and the compose path. The model that plans a
+view still never sees a record, and a view still renders with no model. The
+agent's message limit is on by default; its daily spend cap is the owner's to
+set.
+
 ## Explicit non-goals
 
 - Arbitrary generated JS/HTML/CSS/React at runtime.
 - Automatic form submission, purchase, application, or account modification.
   A visitor's own press on a registered action, confirmed where the policy
-  asks, is not automatic — see the decision record above.
+  asks, is not automatic — see the decision record above. Nor is an agent
+  tool the owner registers, run on the visitor's clear request or press.
 - Private user-data ingestion; cross-site autonomous research. Reading the
   signed-in user's own approved rows for the request they made is not
   ingestion — see the decision record above.

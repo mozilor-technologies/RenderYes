@@ -1,0 +1,68 @@
+{
+  "name": "@renderyes/agent",
+  "version": "0.4.1",
+  "private": true,
+  "description": "A conversation agent that uses RenderYes views as its tools.",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/mozilor-technologies/RenderYes.git",
+    "directory": "packages/agent"
+  },
+  "homepage": "https://github.com/mozilor-technologies/RenderYes#readme",
+  "bugs": {
+    "url": "https://github.com/mozilor-technologies/RenderYes/issues"
+  },
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
+  "sideEffects": false,
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js",
+      "default": "./dist/index.js"
+    },
+    "./events": {
+      "types": "./dist/events.d.ts",
+      "import": "./dist/events.js",
+      "default": "./dist/events.js"
+    },
+    "./ai-sdk": {
+      "types": "./dist/ai-sdk-runner.d.ts",
+      "import": "./dist/ai-sdk-runner.js",
+      "default": "./dist/ai-sdk-runner.js"
+    },
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "dist",
+    "README.md"
+  ],
+  "scripts": {
+    "build": "node -e \"require('node:fs').rmSync('dist',{recursive:true,force:true})\" && tsc -p tsconfig.json",
+    "test": "node --test test/*.test.mjs",
+    "typecheck": "tsc --noEmit",
+    "lint": "echo \"(no lint configured yet)\""
+  },
+  "dependencies": {
+    "@renderyes/server": "workspace:*",
+    "ajv": "^8.20.0"
+  },
+  "peerDependencies": {
+    "ai": ">=7 <8"
+  },
+  "peerDependenciesMeta": {
+    "ai": {
+      "optional": true
+    }
+  },
+  "devDependencies": {
+    "@electric-sql/pglite": "^0.6.3",
+    "@renderyes/site-sdk": "workspace:*",
+    "ai": "^7.1.4"
+  }
+}

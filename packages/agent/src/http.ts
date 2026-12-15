@@ -1,0 +1,1094 @@
+/**
+ * The agent's two routes, as a fetch-standard handler like `@renderyes/server`'s:
+ *
+ * - `POST {basePath}/turn` takes `{ conversationId?, text, page? }` and answers
+ *   with the turn's events as Server-Sent Events.
+ * - `GET {basePath}/conversation?id=…` answers with the visible thread, to
+ *   restore it after a reload.
+ * - `POST {basePath}/confirm` takes `{ conversationId, confirmationId, answer }`,
+ *   the person's press on a tool's confirm card: `yes` runs the tool with the
+ *   input it was asked with, then the agent replies as from `/turn`.
+ *
+ * - `GET {basePath}/listen?id=…` streams turns of that conversation as they
+ *   happen, including ones the host started with `wake`, so another tab sees them.
+ * - `GET {basePath}/admin/conversations` and `…/admin/conversations/{id}` give
+ *   the owner every conversation with its tool inputs, outputs and turn
+ *   records. Off unless the host supplies `requireAdmin`.
+ *
+ * Every visitor request resolves the host's session first, and every
+ * conversation is read through its owner, so an id alone opens nothing. A second turn on a
+ * conversation that is still running is refused rather than queued: the
+ * browser waits for the first to finish.
+ */
+import type { ViewHttpCorsOptions } from "@renderyes/server";
+import {
+  createMemoryEventChannel,
+  createMemoryTurnLock,
+  type EventChannel,
+  type TurnLock,
+} from "./coordination.js";
+import { findPending } from "./confirm.js";
+import { encodeAgentEvent, type AgentCard, type AgentEvent } from "./events.js";
+import {
+  abortable,
+  confirmCardId,
+  prepareTools,
+  runTurn,
+  TOOL_TIMED_OUT,
+  type AgentTool,
+  type ConfirmCard,
+  type TurnInput,
+} from "./loop.js";
+import { Limits, type LimitsConfig } from "./limits.js";
+import {
+  actionAllowed,
+  computeProgress,
+  MissionTurn,
+  newMissionRecord,
+  prepareMission,
+  type MissionConfig,
+  type MissionFacts,
+  type MissionProgress,
+  type MissionRecord,
+  type MissionState,
+} from "./mission.js";
+import {
+  errorDetail,
+  toTelemetry,
+  TURN_OUTCOMES,
+  type TurnOutcome,
+  type TurnRecord,
+  type TurnTelemetry,
+} from "./records.js";
+import type { AgentMessage, ModelRunner } from "./runner.js";
+import {
+  createMemoryConversationStore,
+  summarize,
+  type Conversation,
+  type ConversationStore,
+} from "./store.js";
+
+export type AgentMode = "mission" | "free";
+
+export interface AgentConfig<Session> {
+  /** `mission` needs `mission` config: steps the conversation works through. */
+  mode: AgentMode;
+  mission?: MissionConfig<Session>;
+  instructions: string;
+  model: ModelRunner;
+  /** The host's own session check. Throw to refuse the request. */
+  resolveSession: (request: Request) => Session | Promise<Session>;
+  /**
+   * Who owns a conversation: a visitor cookie before sign-in, the account
+   * after. Required, because without it any holder of an id could read the
+   * thread. Return undefined to refuse.
+   */
+  conversationKey: (session: Session) => string | undefined;
+  store?: ConversationStore;
+  tools?: readonly AgentTool<Session>[];
+  /**
+   * The card that asks the person to confirm a tool with `confirm`, built from
+   * your own components. Its button sends the `confirmationId` to the confirm
+   * route. Required when any tool has `confirm`.
+   */
+  confirmCard?: ConfirmCard;
+  /** Model calls per turn. Default 6. */
+  maxRounds?: number;
+  /** Earlier turns the model sees. Default 20. */
+  historyTurns?: number;
+  /** Default 60 seconds. */
+  turnTimeoutMs?: number;
+  /** Default `/api/agent`. */
+  basePath?: string;
+  /** Operator-facing errors. The visitor only ever gets a fixed sentence. */
+  onError?: (error: unknown, request: Request) => void;
+  /**
+   * The analytics feed: once per turn, after it is saved. Carries no content
+   * and nothing that identifies the person unless `turnTelemetryContent` is
+   * set. A feed that throws is reported to `onError`; the turn is unaffected.
+   */
+  onTurn?: (record: TurnTelemetry) => void | Promise<void>;
+  turnTelemetryContent?: boolean;
+  /** Turns the owner's admin routes on. Without it they answer 404. */
+  requireAdmin?: (request: Request) => boolean | Promise<boolean>;
+  /**
+   * Called before every admin read is served, so access to the records is
+   * itself on record. If it throws, the read is refused.
+   */
+  onAdminAccess?: (access: AdminAccess) => void | Promise<void>;
+  /**
+   * How often one person may send a message (on by default: 20 a minute) and
+   * the daily model spend (off until set). See `LimitsConfig`.
+   */
+  limits?: LimitsConfig<Session>;
+  /**
+   * For a page on another origin: the exact origins allowed to make
+   * credentialed requests, as in RenderYes's server. Off unless supplied.
+   */
+  cors?: ViewHttpCorsOptions;
+  /**
+   * With several server processes: a shared lock (one turn per conversation)
+   * and a shared channel (a turn's events reach tabs on any process). The
+   * defaults work within one process. See `createPostgresTurnLock`.
+   */
+  lock?: TurnLock;
+  channel?: EventChannel;
+}
+
+export interface AdminAccess {
+  request: Request;
+  action: "list" | "read";
+  conversationId?: string;
+  at: number;
+}
+
+export interface Agent<Session = unknown> {
+  mode: AgentMode;
+  handle(request: Request): Promise<Response>;
+  /**
+   * Starts a turn without a message from the visitor, for something that
+   * happened elsewhere (a payment arrived, an email was verified). Open tabs on
+   * `/listen` see the turn. Resolves when the turn is over.
+   */
+  wake(input: WakeInput<Session>): Promise<{ ok: true; turnId: string } | WakeRefusal>;
+  /**
+   * Mission mode: whether a catalog action may run now, from where the
+   * conversation stands: `conversationId` when you know which one the press
+   * came from, else the owner's latest. Pass it to the server's
+   * `allowExecution` hook so an out-of-order change is refused however it is
+   * called. Actions no step gates are always allowed.
+   */
+  missionAllows(input: {
+    session: Session;
+    actionId: string;
+    conversationId?: string;
+  }): Promise<boolean>;
+  /**
+   * Gives a visitor's conversations to their account when they sign in, so
+   * the thread and the mission carry on. Host code only, never a route: only
+   * the host knows both sessions are one person. Refused while a turn of the
+   * visitor's is running.
+   */
+  handOver(input: {
+    from: Session;
+    to: Session;
+  }): Promise<{ ok: true; moved: number } | { ok: false; reason: "busy" | "invalid" }>;
+}
+
+export interface WakeInput<Session> {
+  conversationId: string;
+  owner: string;
+  /** The session tools run under. The host builds it, since no visitor request exists. */
+  session: Session;
+  /** Passed to tools that need a request; a placeholder when absent. */
+  request?: Request;
+  event: { type: string; data?: unknown };
+}
+
+export type WakeRefusal = { ok: false; reason: "not-found" | "busy" | "invalid" };
+
+/** One entry of the visible thread. Tool calls and their results never appear. */
+export type ThreadItem =
+  | { role: "user" | "assistant"; text: string; at: number }
+  | { role: "card"; card: AgentCard; at: number };
+
+/** Mission mode: what the restore route adds, for the step rail and the pinned card. */
+export interface MissionView {
+  progress: MissionProgress;
+  pinned?: AgentCard;
+}
+
+export const MAX_TEXT_LENGTH = 2_000;
+const MAX_PAGE_LENGTH = 500;
+const MAX_BODY_BYTES = 64_000;
+const CONVERSATION_ID = /^[A-Za-z0-9_-]{1,64}$/;
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const EVENT_TYPE = /^[A-Za-z0-9_.-]{1,64}$/;
+/** Written only by the confirm route; a host's wake cannot forge an answer. */
+const RESERVED_EVENTS = ["confirmation", "confirmation_result"];
+const LISTEN_PING_MS = 25_000;
+const DEFAULT_PAGE = 50;
+const MAX_PAGE = 200;
+
+export function createAgent<Session>(config: AgentConfig<Session>): Agent<Session> {
+  if (!config.instructions) throw new Error("createAgent: instructions are required");
+  if (typeof config.conversationKey !== "function") {
+    throw new Error("createAgent: conversationKey is required");
+  }
+  if (config.mode === "mission" && !config.mission) {
+    throw new Error("createAgent: mission mode needs `mission` config");
+  }
+  if (config.tools?.some((tool) => tool.confirm) && !config.confirmCard) {
+    throw new Error("createAgent: a tool with `confirm` needs `confirmCard`");
+  }
+  const store = config.store ?? createMemoryConversationStore();
+  const prepared = prepareTools(config.tools ?? []);
+  const mission = config.mission ? prepareMission(config.mission) : undefined;
+  const limits = new Limits(config.limits);
+  const spend = {
+    allowed: () => limits.spendAllowed(),
+    charge: (call: { inputTokens: number; outputTokens: number; modelId?: string }) =>
+      limits.chargeSpend(call),
+  };
+  const basePath = (config.basePath ?? "/api/agent").replace(/\/+$/, "");
+  const lock = config.lock ?? createMemoryTurnLock();
+  const channel = config.channel ?? createMemoryEventChannel();
+  const turnTimeoutMs = config.turnTimeoutMs ?? 60_000;
+  // Outlives the turn's own timeout, which still leaves the record to save.
+  const lockTtlMs = turnTimeoutMs + 30_000;
+  // A confirmed tool runs first, under the same lock, for up to its own limit.
+  const confirmLockTtlMs =
+    lockTtlMs +
+    Math.max(turnTimeoutMs, ...(config.tools ?? []).map((t) => t.timeoutMs ?? 0));
+
+  async function missionFacts(
+    session: Session,
+    state: MissionState,
+    request?: Request,
+  ): Promise<MissionFacts> {
+    try {
+      return (await mission?.config.facts?.(session, state)) ?? {};
+    } catch (error) {
+      if (request) config.onError?.(error, request);
+      return {};
+    }
+  }
+
+  /**
+   * One turn, whoever started it. The caller has taken the conversation's
+   * lock; this releases it. The record and the mission are saved even when
+   * the turn fails.
+   */
+  async function executeTurn(args: {
+    conversation: Conversation;
+    session: Session;
+    request: Request;
+    input: TurnInput;
+    trigger: TurnRecord["trigger"];
+    emit?: (event: AgentEvent) => void;
+    isOpen: () => boolean;
+    lockToken: string;
+    /**
+     * Runs first, inside the turn, so the visitor sees it start: a confirmed
+     * tool. Gives the turn its input and the call for the record.
+     */
+    runFirst?: (
+      send: (event: Record<string, unknown> & { type: AgentEvent["type"] }) => void,
+    ) => Promise<{ input: TurnInput; toolCall: TurnRecord["toolCalls"][number] }>;
+  }): Promise<string> {
+    const { conversation, request } = args;
+    let input = args.input;
+    const runId = `run-${globalThis.crypto.randomUUID()}`;
+    const reportError = (error: unknown) => config.onError?.(error, request);
+    const emit = (event: AgentEvent) => {
+      args.emit?.(event);
+      try {
+        void Promise.resolve(channel.publish(conversation.id, event)).catch(reportError);
+      } catch (error) {
+        reportError(error);
+      }
+    };
+    const page = input.kind === "message" ? input.page : undefined;
+    const record: TurnRecord = {
+      turnId: runId,
+      conversationId: conversation.id,
+      owner: conversation.owner,
+      startedAt: Date.now(),
+      endedAt: 0,
+      outcome: "failed",
+      visitorLeft: false,
+      trigger: args.trigger,
+      ...(page ? { page } : {}),
+      inputTokens: 0,
+      outputTokens: 0,
+      modelCalls: [],
+      toolCalls: [],
+    };
+    let missionTurn: MissionTurn<Session> | undefined;
+    try {
+      emit({
+        type: "RUN_STARTED",
+        runId,
+        timestamp: Date.now(),
+        conversationId: conversation.id,
+        turnId: runId,
+      });
+      if (args.runFirst) {
+        const first = await args.runFirst((event) =>
+          emit({ ...event, runId, timestamp: Date.now() } as AgentEvent),
+        );
+        input = first.input;
+        record.toolCalls.push(first.toolCall);
+      }
+      if (mission) {
+        const saved: MissionRecord = conversation.mission ?? newMissionRecord(mission);
+        const facts = await missionFacts(args.session, saved.state, request);
+        missionTurn = new MissionTurn(mission, saved, facts);
+        if (missionTurn.stuck) record.stuck = true;
+      }
+      await runTurn(
+        {
+          instructions: config.instructions,
+          model: config.model,
+          tools: config.tools ?? [],
+          store,
+          maxRounds: config.maxRounds ?? 6,
+          historyTurns: config.historyTurns ?? 20,
+          turnTimeoutMs,
+          reportError,
+          spend,
+          ...(config.confirmCard ? { confirmCard: config.confirmCard } : {}),
+        },
+        prepared,
+        {
+          conversation,
+          session: args.session,
+          request,
+          input,
+          ...(missionTurn ? { mission: missionTurn } : {}),
+          runId,
+          emit,
+          record,
+        },
+      );
+    } catch (error) {
+      record.outcome = "failed";
+      record.error = errorDetail(error);
+      reportError(error);
+      emit({
+        type: "RUN_ERROR",
+        runId,
+        timestamp: Date.now(),
+        kind: "failed",
+        reason: "Something went wrong on our side. Please try again.",
+      });
+    } finally {
+      if (missionTurn) {
+        Object.assign(record, missionTurn.finish());
+        try {
+          await store.saveMission(
+            conversation.id,
+            conversation.owner,
+            missionTurn.record,
+          );
+        } catch (error) {
+          reportError(error);
+        }
+      }
+      record.endedAt = Date.now();
+      record.visitorLeft = !args.isOpen();
+      await finishRecord(record, request);
+      await lock.release(conversation.id, args.lockToken).catch(reportError);
+    }
+    return runId;
+  }
+
+  async function owner(
+    request: Request,
+  ): Promise<{ session: Session; key: string } | Response> {
+    let session: Session;
+    try {
+      session = await config.resolveSession(request);
+    } catch {
+      return json(401, { ok: false, error: "Sign in to continue." });
+    }
+    const key = config.conversationKey(session);
+    if (!key) return json(401, { ok: false, error: "Sign in to continue." });
+    return { session, key };
+  }
+
+  /** The session and owner, after the request limit. */
+  async function admitted(
+    request: Request,
+  ): Promise<{ session: Session; key: string } | Response> {
+    const who = await owner(request);
+    if (who instanceof Response) return who;
+    // Counted before anything else is read, so a flood of bad requests is limited too.
+    const retryAfter = await limits.takeRequest(who.session, request, who.key);
+    if (retryAfter === undefined) return who;
+    return new Response(
+      JSON.stringify({
+        ok: false,
+        error: `Too many messages. Please try again in ${retryAfter} seconds.`,
+      }),
+      {
+        status: 429,
+        headers: {
+          "content-type": "application/json; charset=utf-8",
+          "retry-after": String(retryAfter),
+        },
+      },
+    );
+  }
+
+  async function turn(request: Request): Promise<Response> {
+    // A CSRF control: another site's form can post text/plain without a
+    // preflight, so only JSON gets the origin allowlist's protection.
+    const contentType = request.headers.get("content-type") ?? "";
+    if (!contentType.toLowerCase().includes("application/json")) {
+      return json(415, { ok: false, error: "Send the message as JSON." });
+    }
+    const who = await admitted(request);
+    if (who instanceof Response) return who;
+    const body = await readBody(request);
+    if (body instanceof Response) return body;
+
+    const text = typeof body.text === "string" ? body.text.trim() : "";
+    if (!text || text.length > MAX_TEXT_LENGTH) {
+      return json(400, {
+        ok: false,
+        error: `Write a message of 1 to ${MAX_TEXT_LENGTH} characters.`,
+      });
+    }
+    const { conversationId, page } = body;
+    if (conversationId !== undefined && !isConversationId(conversationId)) {
+      return json(400, { ok: false, error: "That conversation id is not valid." });
+    }
+    if (
+      page !== undefined &&
+      (typeof page !== "string" || page.length > MAX_PAGE_LENGTH)
+    ) {
+      return json(400, { ok: false, error: "That page description is not valid." });
+    }
+
+    const conversation =
+      conversationId === undefined
+        ? await store.create(who.key)
+        : await store.load(conversationId, who.key);
+    if (!conversation) return json(404, { ok: false, error: "Conversation not found." });
+    const lockToken = await lock.acquire(conversation.id, conversation.owner, lockTtlMs);
+    if (!lockToken) {
+      return json(409, { ok: false, error: "Wait for the current reply to finish." });
+    }
+    return streamTurn({
+      conversation,
+      session: who.session,
+      request,
+      input: { kind: "message", text, ...(page ? { page: page as string } : {}) },
+      lockToken,
+    });
+  }
+
+  /** The person's answer on a confirm card: runs the asked tool on yes, then a turn. */
+  async function confirm(request: Request): Promise<Response> {
+    const contentType = request.headers.get("content-type") ?? "";
+    if (!contentType.toLowerCase().includes("application/json")) {
+      return json(415, { ok: false, error: "Send the answer as JSON." });
+    }
+    const who = await admitted(request);
+    if (who instanceof Response) return who;
+    const body = await readBody(request);
+    if (body instanceof Response) return body;
+    const { conversationId, confirmationId, answer } = body;
+    if (
+      !isConversationId(conversationId) ||
+      typeof confirmationId !== "string" ||
+      !UUID.test(confirmationId) ||
+      (answer !== "yes" && answer !== "no")
+    ) {
+      return json(400, {
+        ok: false,
+        error: 'Send the conversationId, the confirmationId and "yes" or "no".',
+      });
+    }
+    if (!(await store.load(conversationId, who.key))) {
+      return json(404, { ok: false, error: "Conversation not found." });
+    }
+    const lockToken = await lock.acquire(conversationId, who.key, confirmLockTtlMs);
+    if (!lockToken) {
+      return json(409, { ok: false, error: "Wait for the current reply to finish." });
+    }
+    let handedOver = false;
+    try {
+      // Read again under the lock, so two presses cannot both run the tool.
+      const conversation = await store.load(conversationId, who.key);
+      if (!conversation)
+        return json(404, { ok: false, error: "Conversation not found." });
+      const pending = findPending(
+        conversation.messages,
+        confirmationId,
+        Date.now(),
+        (name) => Boolean(prepared.byName.get(name)?.tool.confirm),
+      );
+      if (!pending.ok) return json(pending.status, { ok: false, error: pending.error });
+      const entry = prepared.byName.get(pending.tool)!;
+      // The card again, answered, in the same place: live now and on restore.
+      let closed: AgentCard[] = [];
+      try {
+        closed = [
+          {
+            ...config.confirmCard!({
+              confirmationId,
+              tool: pending.tool,
+              question: entry.tool.confirm!(pending.input),
+              closed: { answer },
+            }),
+            id: confirmCardId(confirmationId),
+          },
+        ];
+      } catch (error) {
+        config.onError?.(error, request);
+      }
+
+      const answeredEvent: TurnInput = {
+        kind: "event",
+        type: "confirmation",
+        data: { confirmationId, tool: pending.tool, answer },
+        ...(closed.length ? { cards: closed } : {}),
+      };
+      if (answer === "yes") {
+        if (!(await toolOpen(conversation, who.session, pending.tool, request))) {
+          return json(409, { ok: false, error: "That can't be done at this step." });
+        }
+        // Marked answered before the tool runs: if anything fails after it,
+        // a second press is refused rather than running the tool again.
+        await store.append(conversationId, who.key, [
+          {
+            role: "event",
+            type: "confirmation",
+            data: { confirmationId, tool: pending.tool, answer },
+            ...(closed.length ? { cards: closed } : {}),
+            at: Date.now(),
+          },
+        ]);
+      }
+      const toolTimeoutMs = entry.tool.timeoutMs ?? turnTimeoutMs;
+      handedOver = true;
+      return streamTurn({
+        conversation,
+        session: who.session,
+        request,
+        input: answeredEvent,
+        lockToken,
+        ...(answer === "yes"
+          ? {
+              runFirst: async (send) => {
+                for (const card of closed) send({ type: "CARD", card });
+                const started = Date.now();
+                send({
+                  type: "TOOL_CALL_START",
+                  toolCallId: confirmationId,
+                  toolName: pending.tool,
+                });
+                const signal = AbortSignal.timeout(toolTimeoutMs);
+                let ran: { ok: boolean; result: unknown; cards: AgentCard[] };
+                let error: string | undefined;
+                try {
+                  const outcome = await abortable(
+                    Promise.resolve(
+                      entry.tool.run(pending.input, {
+                        session: who.session,
+                        request,
+                        conversationId,
+                        signal,
+                      }),
+                    ),
+                    signal,
+                  );
+                  ran = {
+                    ok: true,
+                    result: outcome.result ?? null,
+                    cards: outcome.cards ?? [],
+                  };
+                } catch (thrown) {
+                  config.onError?.(thrown, request);
+                  error = errorDetail(thrown);
+                  ran = {
+                    ok: false,
+                    result: {
+                      error: signal.aborted ? TOOL_TIMED_OUT : "It could not be done.",
+                    },
+                    cards: [],
+                  };
+                }
+                const durationMs = Date.now() - started;
+                send({
+                  type: "TOOL_CALL_END",
+                  toolCallId: confirmationId,
+                  toolName: pending.tool,
+                  ok: ran.ok,
+                  durationMs,
+                });
+                return {
+                  input: {
+                    kind: "event",
+                    type: "confirmation_result",
+                    data: {
+                      confirmationId,
+                      tool: pending.tool,
+                      ok: ran.ok,
+                      result: ran.result,
+                    },
+                    ...(ran.cards.length ? { cards: ran.cards } : {}),
+                  },
+                  toolCall: {
+                    id: confirmationId,
+                    name: pending.tool,
+                    input: pending.input,
+                    output: ran.result,
+                    ok: ran.ok,
+                    durationMs,
+                    ...(error ? { error } : {}),
+                  },
+                };
+              },
+            }
+          : {}),
+      });
+    } finally {
+      if (!handedOver) {
+        await lock
+          .release(conversationId, lockToken)
+          .catch((error: unknown) => config.onError?.(error, request));
+      }
+    }
+  }
+
+  /** In mission mode a step's tools are open only while it is current, at the press too. */
+  async function toolOpen(
+    conversation: Conversation,
+    session: Session,
+    tool: string,
+    request: Request,
+  ): Promise<boolean> {
+    if (!mission) return true;
+    const saved = conversation.mission ?? newMissionRecord(mission);
+    const facts = await missionFacts(session, saved.state, request);
+    return new MissionTurn(mission, saved, facts).openTools([tool]).has(tool);
+  }
+
+  async function readBody(request: Request): Promise<Record<string, unknown> | Response> {
+    const raw = await readCapped(request, MAX_BODY_BYTES);
+    if (raw === undefined) return json(413, { ok: false, error: "Request too large." });
+    let body: unknown;
+    try {
+      body = JSON.parse(raw);
+    } catch {
+      return json(400, { ok: false, error: "The body must be JSON." });
+    }
+    if (!isRecord(body))
+      return json(400, { ok: false, error: "The body must be an object." });
+    return body;
+  }
+
+  /** Runs a turn the person started and streams its events back. Takes over the lock. */
+  function streamTurn(args: {
+    conversation: Conversation;
+    session: Session;
+    request: Request;
+    input: TurnInput;
+    lockToken: string;
+    runFirst?: Parameters<typeof executeTurn>[0]["runFirst"];
+  }): Response {
+    const encoder = new TextEncoder();
+    let open = true;
+    const stream = new ReadableStream<Uint8Array>({
+      cancel() {
+        open = false;
+      },
+      async start(controller) {
+        await executeTurn({
+          ...args,
+          trigger: "visitor",
+          emit: (event) => {
+            if (!open) return;
+            try {
+              controller.enqueue(encoder.encode(encodeAgentEvent(event)));
+            } catch {
+              // The visitor went away. The turn still finishes and is saved, so
+              // the thread is whole when they come back.
+              open = false;
+            }
+          },
+          isOpen: () => open,
+        });
+        try {
+          controller.close();
+        } catch {
+          // already closed by the visitor going away
+        }
+      },
+    });
+
+    return new Response(stream, {
+      status: 200,
+      headers: {
+        "content-type": "text/event-stream; charset=utf-8",
+        // Stops proxies from buffering the stream into one late response.
+        "cache-control": "no-cache, no-transform",
+        "x-accel-buffering": "no",
+      },
+    });
+  }
+
+  async function finishRecord(record: TurnRecord, request: Request): Promise<void> {
+    try {
+      await store.recordTurn(record.conversationId, record.owner, record);
+    } catch (error) {
+      config.onError?.(error, request);
+    }
+    if (!config.onTurn) return;
+    try {
+      await config.onTurn(toTelemetry(record, config.turnTelemetryContent === true));
+    } catch (error) {
+      // Broken telemetry must not break a working conversation.
+      config.onError?.(error, request);
+    }
+  }
+
+  async function admin(request: Request, url: URL, rest: string): Promise<Response> {
+    if (!config.requireAdmin) return json(404, { ok: false, error: "Not found." });
+    if (request.method !== "GET") return methodNotAllowed("GET");
+    if (!(await config.requireAdmin(request))) {
+      return json(403, { ok: false, error: "Not allowed." });
+    }
+
+    if (rest === "") {
+      const query = parseListQuery(url.searchParams);
+      if (typeof query === "string") return json(400, { ok: false, error: query });
+      await config.onAdminAccess?.({ request, action: "list", at: Date.now() });
+      const page = await store.list(query);
+      return json(200, { ok: true, ...page });
+    }
+
+    const id = rest.slice(1);
+    if (!rest.startsWith("/") || !isConversationId(id)) {
+      return json(404, { ok: false, error: "Not found." });
+    }
+    await config.onAdminAccess?.({
+      request,
+      action: "read",
+      conversationId: id,
+      at: Date.now(),
+    });
+    const found = await store.get(id);
+    if (!found) return json(404, { ok: false, error: "Conversation not found." });
+    return json(200, {
+      ok: true,
+      summary: summarize(found),
+      messages: found.messages,
+      turns: found.turns,
+    });
+  }
+
+  async function conversation(request: Request, url: URL): Promise<Response> {
+    const who = await owner(request);
+    if (who instanceof Response) return who;
+    const id = url.searchParams.get("id");
+    if (!isConversationId(id))
+      return json(400, { ok: false, error: "That conversation id is not valid." });
+    const found = await store.load(id, who.key);
+    if (!found) return json(404, { ok: false, error: "Conversation not found." });
+    let missionView: MissionView | undefined;
+    if (mission) {
+      const saved = found.mission ?? newMissionRecord(mission);
+      const facts = await missionFacts(who.session, saved.state, request);
+      let pinned: AgentCard | undefined;
+      try {
+        pinned = await mission.config.pinned?.(saved.state);
+      } catch (error) {
+        config.onError?.(error, request);
+      }
+      missionView = {
+        progress: computeProgress(mission, saved, facts),
+        ...(pinned ? { pinned: { ...pinned, pinned: true } } : {}),
+      };
+    }
+    return json(200, {
+      ok: true,
+      conversationId: found.id,
+      running: await lock.isHeld(found.id),
+      items: visibleThread(found.messages),
+      ...(missionView ? { mission: missionView } : {}),
+    });
+  }
+
+  async function listen(request: Request, url: URL): Promise<Response> {
+    // Limited like a message: each stream stays open, so they must not pile up.
+    const who = await admitted(request);
+    if (who instanceof Response) return who;
+    const id = url.searchParams.get("id");
+    if (!isConversationId(id))
+      return json(400, { ok: false, error: "That conversation id is not valid." });
+    if (!(await store.load(id, who.key))) {
+      return json(404, { ok: false, error: "Conversation not found." });
+    }
+    const encoder = new TextEncoder();
+    let unsubscribe: (() => void) | undefined;
+    let ping: ReturnType<typeof setInterval> | undefined;
+    const stop = () => {
+      unsubscribe?.();
+      unsubscribe = undefined;
+      if (ping) clearInterval(ping);
+    };
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        const write = (text: string) => {
+          try {
+            controller.enqueue(encoder.encode(text));
+          } catch {
+            stop();
+          }
+        };
+        unsubscribe = channel.subscribe(id, (event) => write(encodeAgentEvent(event)));
+        write(": listening\n\n");
+        // A comment line now and then keeps proxies from closing an idle stream.
+        ping = setInterval(() => write(": ping\n\n"), LISTEN_PING_MS);
+        // Node only: an idle listener must not keep the process alive.
+        (ping as unknown as { unref?: () => void }).unref?.();
+      },
+      cancel: stop,
+    });
+    return new Response(stream, {
+      status: 200,
+      headers: {
+        "content-type": "text/event-stream; charset=utf-8",
+        "cache-control": "no-cache, no-transform",
+        "x-accel-buffering": "no",
+      },
+    });
+  }
+
+  async function wake(input: WakeInput<Session>) {
+    const refuse = (reason: WakeRefusal["reason"]): WakeRefusal => ({
+      ok: false,
+      reason,
+    });
+    if (
+      !isConversationId(input.conversationId) ||
+      !EVENT_TYPE.test(input.event?.type ?? "") ||
+      RESERVED_EVENTS.includes(input.event.type)
+    ) {
+      return refuse("invalid");
+    }
+    const found = await store.load(input.conversationId, input.owner);
+    if (!found) return refuse("not-found");
+    const lockToken = await lock.acquire(found.id, found.owner, lockTtlMs);
+    if (!lockToken) return refuse("busy");
+    const request =
+      input.request ??
+      new Request(`http://agent.invalid${basePath}/wake`, { method: "POST" });
+    const turnId = await executeTurn({
+      conversation: found,
+      session: input.session,
+      request,
+      input: {
+        kind: "event",
+        type: input.event.type,
+        ...(input.event.data !== undefined ? { data: input.event.data } : {}),
+      },
+      trigger: "wake",
+      isOpen: () => true,
+      lockToken,
+    });
+    return { ok: true as const, turnId };
+  }
+
+  async function missionAllows(input: {
+    session: Session;
+    actionId: string;
+    conversationId?: string;
+  }) {
+    if (!mission || !mission.gatedActions.has(input.actionId)) return true;
+    const key = config.conversationKey(input.session);
+    if (!key) return false;
+    const found =
+      input.conversationId === undefined
+        ? await store.latest(key)
+        : isConversationId(input.conversationId)
+          ? await store.load(input.conversationId, key)
+          : undefined;
+    if (!found?.mission) return false;
+    const facts = await missionFacts(input.session, found.mission.state);
+    return actionAllowed(mission, found.mission, facts, input.actionId);
+  }
+
+  async function handOver(input: { from: Session; to: Session }) {
+    const from = config.conversationKey(input.from);
+    const to = config.conversationKey(input.to);
+    if (!from || !to) return { ok: false as const, reason: "invalid" as const };
+    if (from === to) return { ok: true as const, moved: 0 };
+    // shortcut: a turn starting between this check and the move fails to save;
+    // the visitor retries after signing in.
+    if (await lock.heldBy(from)) {
+      return { ok: false as const, reason: "busy" as const };
+    }
+    return { ok: true as const, moved: await store.transfer(from, to) };
+  }
+
+  return {
+    mode: config.mode,
+    wake,
+    missionAllows,
+    handOver,
+    async handle(request) {
+      const origin = request.headers.get("origin");
+      // Only an allowed origin gets headers; any other is refused by the browser.
+      const allowed = Boolean(origin && config.cors?.allowedOrigins.includes(origin));
+      if (request.method === "OPTIONS") {
+        if (!config.cors) return new Response(null, { status: 405 });
+        const headers = new Headers();
+        if (allowed) {
+          headers.set("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
+          headers.set("Access-Control-Allow-Headers", "content-type, authorization");
+          headers.set("Access-Control-Max-Age", "600");
+        }
+        return withCors(new Response(null, { status: 204, headers }));
+      }
+      return withCors(await route(request));
+
+      function withCors(response: Response): Response {
+        if (config.cors) response.headers.append("Vary", "Origin");
+        if (allowed) {
+          response.headers.set("Access-Control-Allow-Origin", origin!);
+          response.headers.set("Access-Control-Allow-Credentials", "true");
+        }
+        return response;
+      }
+    },
+  };
+
+  async function route(request: Request): Promise<Response> {
+    const url = new URL(request.url);
+    const path = url.pathname.replace(/\/+$/, "");
+    try {
+      if (path === `${basePath}/turn`) {
+        return request.method === "POST" ? await turn(request) : methodNotAllowed("POST");
+      }
+      if (path === `${basePath}/confirm`) {
+        return request.method === "POST"
+          ? await confirm(request)
+          : methodNotAllowed("POST");
+      }
+      const adminBase = `${basePath}/admin/conversations`;
+      if (path === adminBase || path.startsWith(`${adminBase}/`)) {
+        return await admin(request, url, path.slice(adminBase.length));
+      }
+      if (path === `${basePath}/listen`) {
+        return request.method === "GET"
+          ? await listen(request, url)
+          : methodNotAllowed("GET");
+      }
+      if (path === `${basePath}/conversation`) {
+        return request.method === "GET"
+          ? await conversation(request, url)
+          : methodNotAllowed("GET");
+      }
+      return json(404, { ok: false, error: "Not found." });
+    } catch (error) {
+      config.onError?.(error, request);
+      return json(500, { ok: false, error: "Something went wrong on our side." });
+    }
+  }
+}
+
+export function visibleThread(messages: AgentMessage[]): ThreadItem[] {
+  const items: ThreadItem[] = [];
+  // A card sent again with its id (an answered confirm card) takes the first one's place.
+  const placed = new Map<string, number>();
+  const addCard = (card: AgentCard, at: number) => {
+    const index = placed.get(card.id);
+    if (index !== undefined) items[index] = { role: "card", card, at: items[index]!.at };
+    else {
+      placed.set(card.id, items.length);
+      items.push({ role: "card", card, at });
+    }
+  };
+  for (const message of messages) {
+    if (message.role === "tool" || message.role === "event") {
+      for (const card of message.cards ?? []) addCard(card, message.at);
+    } else if (message.text) {
+      items.push({ role: message.role, text: message.text, at: message.at });
+      if (message.role === "user") {
+        for (const card of message.cards ?? []) addCard(card, message.at);
+      }
+    }
+  }
+  return items;
+}
+
+function parseListQuery(params: URLSearchParams) {
+  const time = (name: string): number | undefined | string => {
+    const value = params.get(name);
+    if (value === null) return undefined;
+    const parsed = /^\d+$/.test(value) ? Number(value) : Date.parse(value);
+    return Number.isFinite(parsed)
+      ? parsed
+      : `"${name}" must be a date or epoch milliseconds.`;
+  };
+  const since = time("since");
+  if (typeof since === "string") return since;
+  const until = time("until");
+  if (typeof until === "string") return until;
+
+  const limitText = params.get("limit");
+  const limit = limitText === null ? DEFAULT_PAGE : Number(limitText);
+  if (!Number.isInteger(limit) || limit < 1 || limit > MAX_PAGE) {
+    return `"limit" must be a whole number from 1 to ${MAX_PAGE}.`;
+  }
+  const outcome = params.get("outcome");
+  if (outcome !== null && !(TURN_OUTCOMES as readonly string[]).includes(outcome)) {
+    return `"outcome" must be one of: ${TURN_OUTCOMES.join(", ")}.`;
+  }
+  const cursor = params.get("cursor");
+  if (cursor !== null && (cursor.length === 0 || cursor.length > 200)) {
+    return `"cursor" is not valid.`;
+  }
+  return {
+    limit,
+    ...(since !== undefined ? { since } : {}),
+    ...(until !== undefined ? { until } : {}),
+    ...(outcome !== null ? { outcome: outcome as TurnOutcome } : {}),
+    ...(cursor !== null ? { cursor } : {}),
+  };
+}
+
+function json(status: number, body: unknown): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { "content-type": "application/json; charset=utf-8" },
+  });
+}
+
+function methodNotAllowed(allow: string): Response {
+  return new Response(JSON.stringify({ ok: false, error: "Method not allowed." }), {
+    status: 405,
+    headers: { "content-type": "application/json; charset=utf-8", allow },
+  });
+}
+
+function isConversationId(value: unknown): value is string {
+  return typeof value === "string" && CONVERSATION_ID.test(value);
+}
+
+/**
+ * The body as text, or undefined once it passes `maxBytes`: refused on the
+ * declared length before anything is read, and cut off while reading, since a
+ * chunked request declares none.
+ */
+async function readCapped(
+  request: Request,
+  maxBytes: number,
+): Promise<string | undefined> {
+  const declared = Number(request.headers.get("content-length"));
+  if (declared > maxBytes) return undefined;
+  if (!request.body) return "";
+  const reader = request.body.getReader();
+  const decoder = new TextDecoder();
+  let bytes = 0;
+  let text = "";
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) return text + decoder.decode();
+    bytes += value.byteLength;
+    if (bytes > maxBytes) {
+      await reader.cancel();
+      return undefined;
+    }
+    text += decoder.decode(value, { stream: true });
+  }
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}

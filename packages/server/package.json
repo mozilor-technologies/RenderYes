@@ -1,6 +1,6 @@
 {
   "name": "@renderyes/server",
-  "version": "0.4.1",
+  "version": "0.5.0",
   "description": "The backend a host runs: catalog/UI registries and the /compose pipeline behind @renderyes/react.",
   "license": "MIT",
   "publishConfig": {

@@ -60,6 +60,7 @@ DEFAULT_CONSUMER_DIRS=()
 # a tarball this script never produced — the path resolved to nothing and the
 # install failed with no indication that the packing step was the gap.
 PACKAGES=(
+  "@renderyes/agent"
   "@renderyes/capability-catalog"
   "@renderyes/core"
   "@renderyes/data-runtime"

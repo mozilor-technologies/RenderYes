@@ -1,8 +1,8 @@
 # @renderyes/agent
 
-A conversation agent that uses RenderYes views as its tools. A visitor asks in
-words; the agent answers, asks back when unsure, and shows RenderYes views as
-cards in the thread. Private for now: it is not published to npm.
+A conversation agent that uses your tools and shows RenderYes views. A visitor
+asks in words; the agent answers, asks back when unsure, and shows those views
+as cards in the thread.
 
 It has two modes:
 

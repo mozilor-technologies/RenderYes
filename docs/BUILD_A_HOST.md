@@ -1601,7 +1601,7 @@ Pin **both sides to the same version**. A frontend on one release and a backend
 on another is a plan schema mismatch waiting to happen. `npm view
 @renderyes/server versions --json` lists what you can go back to.
 
-All eleven packages are released together at one version, so matching the
+All twelve packages are released together at one version, so matching the
 number across them is the whole of it.
 
 Pin an exact version — not a caret range and not `latest` — for anything that

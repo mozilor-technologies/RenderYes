@@ -138,7 +138,7 @@ this install.
 
 ## Releasing
 
-Maintainers only. All eleven public packages release together at one version —
+Maintainers only. All twelve public packages release together at one version —
 `.changeset/config.json` fixes them into a single group, and `pnpm check` fails
 if they ever disagree.
 
@@ -147,7 +147,7 @@ goes on the commit that merge produces.
 
 ```bash
 git switch -c release/X.Y.Z
-pnpm changeset version   # consumes the pending changesets, bumps all eleven
+pnpm changeset version   # consumes the pending changesets, bumps all twelve
 pnpm install             # refreshes the lockfile after the bumps
 pnpm check
 git commit -am "Release X.Y.Z"

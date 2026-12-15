@@ -1,9 +1,11 @@
 {
   "name": "@renderyes/agent",
   "version": "0.4.1",
-  "private": true,
   "description": "A conversation agent that uses RenderYes views as its tools.",
   "license": "MIT",
+  "publishConfig": {
+    "access": "public"
+  },
   "repository": {
     "type": "git",
     "url": "git+https://github.com/mozilor-technologies/RenderYes.git",

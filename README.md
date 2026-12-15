@@ -165,6 +165,8 @@ owns it and the other links.
 - `packages/starter-catalog` — generic components for an initial integration:
   data table, metric card, card grid, item list,
   detail panel, media gallery, record-with-lines, and charts.
+- `packages/agent` — optional: a conversation agent that uses your tools and
+  shows RenderYes views as cards, with a free mode and a guided mission mode.
 
 **Tools you run**
 
@@ -187,8 +189,6 @@ owns it and the other links.
 
 **Not published**
 
-- `packages/agent` — a conversation agent that uses RenderYes views as its
-  tools, with a free mode and a guided mission mode. Private until released.
 - `packages/planner-eval` — quality harness: which capability and component a
   real model actually selects, and how often the first attempt is valid.
 - `eval/` — a synthetic finance catalog, a case corpus, and recorded baselines.

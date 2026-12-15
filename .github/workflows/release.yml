@@ -1,6 +1,6 @@
 # Publish every public @renderyes/* package to npm, on a version tag.
 #
-# All eleven release in lockstep at one version, so one tag is one release and
+# All twelve release in lockstep at one version, so one tag is one release and
 # `pnpm publish -r` is the whole of it — pnpm rewrites each `workspace:*`
 # dependency to that version as it packs. Publishing the packages individually
 # with `npm publish` would ship `workspace:*` verbatim and 404 on install.
@@ -9,12 +9,12 @@
 # There is no publish token, and restoring one would be the regression. npm
 # authorises the run by a short-lived token GitHub mints from `id-token: write`
 # below, which names the repository, this filename and the environment; npm
-# checks those against the trusted publisher registered on each of the eleven
+# checks those against the trusted publisher registered on each of the twelve
 # packages.
 #
 # Nothing verifies that agreement until a publish is attempted, so a mismatch is
 # a refused release rather than a warning. Renaming this file or the environment
-# breaks publishing until all eleven registrations are changed to match. pnpm
+# breaks publishing until all twelve registrations are changed to match. pnpm
 # must stay >= 11.0.7, which is when OIDC began applying per package during a
 # recursive publish.
 name: release

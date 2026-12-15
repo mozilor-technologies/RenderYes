@@ -14,12 +14,15 @@
 
 ## Boundaries
 
-- [ ] This does **not** move a trust boundary — nothing new reaches the
-      planner, no default now fails open, no unapproved field can surface
-- [ ] This does **not** contradict a non-goal in [`docs/PRODUCT.md`](../docs/PRODUCT.md)
+- [ ] Trust boundaries: this moves none, or each move is recorded in
+      [`docs/PRODUCT.md`](../docs/PRODUCT.md) and named below. A boundary is
+      what a model may see, what runs without the person's press, what fails
+      open, and which fields can surface — for the planner and the agent alike
+- [ ] Non-goals: this touches none, or `docs/PRODUCT.md` is updated and the
+      change is named below
 
-<!-- If either is unchecked, say what moved and why. That is the interesting
-     part of the review, not a problem with the change. -->
+<!-- Name what moved and why. That is the interesting part of the review, not
+     a problem with the change. -->
 
 ## Anything you want a reviewer to look at hardest
 

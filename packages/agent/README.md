@@ -1,8 +1,8 @@
 # @renderyes/agent
 
-A conversation agent that uses RenderYes views as its tools. A visitor asks in
-words; the agent answers, asks back when unsure, and shows RenderYes views as
-cards in the thread. Private for now: it is not published to npm.
+A conversation agent that uses your tools and shows RenderYes views. A visitor
+asks in words; the agent answers, asks back when unsure, and shows those views
+as cards in the thread.
 
 It has two modes:
 
@@ -239,6 +239,10 @@ The request limit is on by default (20 messages a minute per conversation
 owner) and refuses with 429 and `Retry-After`. The spend cap is off until set;
 it is checked before every model call and is shared by the whole agent.
 `cost` defaults to input plus output tokens.
+
+Before a site goes public, set `spend`, and key `requests` by IP for visitors
+who have not signed in. Until sign-in the conversation owner is a cookie the
+visitor holds, so a fresh cookie starts a fresh count.
 
 ## Records
 

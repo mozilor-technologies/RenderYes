@@ -51,8 +51,11 @@ cat > smoke.mjs <<'NODE'
 import { createViewServer, createViewHttpHandler } from "@renderyes/server";
 import { toNodeHandler, createFileCatalogStore } from "@renderyes/server/node";
 import { defineView, ingestViews, useViewCompose, ViewProvider } from "@renderyes/react";
+// The agent is optional, so a pnpm host here does not declare it; npm installs every tarball.
+import { createAgent } from "@renderyes/agent";
 
 for (const [name, value] of Object.entries({
+  createAgent,
   toNodeHandler,
   createFileCatalogStore,
   defineView,

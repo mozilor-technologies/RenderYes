@@ -9,6 +9,7 @@ import {
   listOpenApiActionCandidates,
   listOpenApiGetOperations,
   listOpenApiOperations,
+  looksSensitiveField,
 } from "../src/openapi.js";
 import { OperationClassificationResultSchema } from "../src/operation-effect.js";
 
@@ -851,6 +852,278 @@ describe("OpenAPI paging declared at review", () => {
     expect(plain.bindings.get("products.list")?.paging).toBeUndefined();
     expect(() =>
       decide({ style: "cursor", cursorParameter: "after" } as Record<string, unknown>),
+    ).toThrow();
+  });
+});
+
+describe("letting a model read an operation, decided in the review", () => {
+  const document = {
+    openapi: "3.1.0",
+    info: { title: "Orders", version: "1.0.0" },
+    paths: {
+      "/orders": {
+        get: {
+          operationId: "listOrders",
+          summary: "The signed-in customer's orders.",
+          responses: {
+            "200": {
+              description: "Orders",
+              content: {
+                "application/json": {
+                  schema: {
+                    type: "array",
+                    items: {
+                      type: "object",
+                      properties: {
+                        orderId: { type: "string" },
+                        item: { type: "string" },
+                        total: { type: "number" },
+                        description: { type: "string" },
+                        shippingMethod: { type: "string" },
+                        contactEmail: { type: "string" },
+                        delivery_phone: { type: "string" },
+                        visitorIp: { type: "string" },
+                        contact: { type: "string", format: "email" },
+                        apiKey: { type: "string" },
+                      },
+                    },
+                  },
+                },
+              },
+            },
+          },
+        },
+      },
+      "/orders/latest": {
+        get: {
+          operationId: "latestOrder",
+          summary: "The customer's latest order.",
+          responses: {
+            "200": {
+              description: "Order",
+              content: {
+                "application/json": {
+                  schema: {
+                    type: "object",
+                    properties: {
+                      orderId: { type: "string" },
+                      item: { type: "string" },
+                      total: { type: "number" },
+                      delivery_phone: { type: "string" },
+                    },
+                  },
+                },
+              },
+            },
+          },
+        },
+      },
+    },
+  };
+  const options = {
+    document,
+    catalog: { id: "shop", version: "1.0.0", description: "A shop's orders." },
+    source: { id: "shop-api", label: "Shop API" },
+    operations: [
+      {
+        operationId: "listOrders",
+        capabilityId: "orders.list",
+        dataTypeId: "Order",
+        dataTypeDescription: "One order.",
+        resultShape: "collection" as const,
+        requiredSessionKeys: ["customerId"],
+      },
+      {
+        operationId: "latestOrder",
+        capabilityId: "orders.latest",
+        dataTypeId: "Order",
+        dataTypeDescription: "One order.",
+        resultShape: "entity" as const,
+        requiredSessionKeys: ["customerId"],
+      },
+    ],
+  };
+  const inventory = createOpenApiCatalogInventory(options);
+  const fields = ["orderId", "item", "total", "delivery_phone"];
+  const decisions = (
+    list: Record<string, unknown> = {},
+    latest: Record<string, unknown> = {},
+  ) => ({
+    schemaVersion: "1.0",
+    reviewSourceHash: inventory.reviewSourceHash,
+    operations: [
+      {
+        capabilityId: "orders.list",
+        approvedVisitorParameters: [],
+        approvedOutputFields: fields,
+        policy: { authentication: "session" },
+        ...list,
+      },
+      {
+        capabilityId: "orders.latest",
+        approvedVisitorParameters: [],
+        approvedOutputFields: fields,
+        policy: { authentication: "session" },
+        ...latest,
+      },
+    ],
+  });
+  const order = (compiled: ReturnType<typeof compileApprovedOpenApiCatalog>) =>
+    compiled.catalog.dataTypes.find((type) => type.id === "Order")!;
+  const capability = (
+    compiled: ReturnType<typeof compileApprovedOpenApiCatalog>,
+    id: string,
+  ) => compiled.catalog.capabilities.find((entry) => entry.id === id)!;
+
+  it("suggests the fields that look personal or secret, by whole word and by format", () => {
+    const suggested = inventory.operations[0]!.availableOutputFields.filter(
+      (field) => field.suggestSensitive,
+    ).map((field) => field.id);
+    expect(suggested).toEqual([
+      "contactEmail",
+      "delivery_phone",
+      "visitorIp",
+      "contact",
+      "apiKey",
+    ]);
+    // `description` and `shippingMethod` contain "ip"; neither is an IP address.
+    expect(looksSensitiveField("description", {})).toBe(false);
+    expect(looksSensitiveField("shippingMethod", {})).toBe(false);
+    expect(looksSensitiveField("ip", {})).toBe(true);
+    expect(looksSensitiveField("billing-address", {})).toBe(true);
+    expect(looksSensitiveField("dateOfBirth", {})).toBe(true);
+    expect(looksSensitiveField("note", { format: "ipv4" })).toBe(true);
+    expect(looksSensitiveField("clientIPv4", {})).toBe(true);
+    expect(looksSensitiveField("IPAddress", {})).toBe(true);
+    expect(looksSensitiveField("first_name", {})).toBe(true);
+    expect(looksSensitiveField("name", {})).toBe(false);
+  });
+
+  it("a review that says nothing leaves every operation unreadable by a model, and compiles as before", () => {
+    const compiled = compileApprovedOpenApiCatalog(document, inventory, decisions());
+    for (const entry of compiled.catalog.capabilities) {
+      expect(entry.policy.modelReadable).toBeUndefined();
+    }
+    expect(JSON.stringify(compiled.catalog)).not.toContain("sensitive");
+    expect(JSON.stringify(compiled.catalog)).not.toContain("modelReadable");
+  });
+
+  it("carries the reviewer's modelReadable and sensitiveFields into the catalog", () => {
+    const compiled = compileApprovedOpenApiCatalog(
+      document,
+      inventory,
+      decisions({
+        policy: { authentication: "session", modelReadable: { maximumRows: 50 } },
+        sensitiveFields: ["delivery_phone"],
+      }),
+    );
+    expect(capability(compiled, "orders.list").policy.modelReadable).toEqual({
+      maximumRows: 50,
+    });
+    // Only the operation the reviewer switched on.
+    expect(capability(compiled, "orders.latest").policy.modelReadable).toBeUndefined();
+    expect(order(compiled).fields.delivery_phone!.sensitive).toBe(true);
+    expect(order(compiled).fields.total!.sensitive).toBeUndefined();
+    expect(compiled.issues.filter((issue) => issue.path.endsWith(".sensitive"))).toEqual([]);
+  });
+
+  it("a field one operation calls sensitive is sensitive on the data type they share, whichever comes first", () => {
+    const second = compileApprovedOpenApiCatalog(
+      document,
+      inventory,
+      decisions({}, { sensitiveFields: ["delivery_phone"] }),
+    );
+    expect(order(second).fields.delivery_phone!.sensitive).toBe(true);
+  });
+
+  it("does not write the mark into the fields object a caller passed in", () => {
+    const shared = {
+      orderId: { label: "Order", semanticType: "identifier" as const },
+      delivery_phone: { label: "Phone", semanticType: "text" as const },
+    };
+    const policy = { authentication: "session" as const };
+    const imported = importOpenApiCatalogInventory({
+      ...options,
+      operations: [
+        {
+          ...options.operations[0]!,
+          contentParameters: [],
+          exposeFields: ["orderId", "delivery_phone"],
+          fields: shared,
+          policy,
+        },
+        {
+          ...options.operations[1]!,
+          contentParameters: [],
+          exposeFields: ["orderId", "delivery_phone"],
+          fields: shared,
+          sensitiveFields: ["delivery_phone"],
+          policy,
+        },
+      ],
+    });
+    expect(
+      imported.catalog.dataTypes.find((type) => type.id === "Order")!.fields
+        .delivery_phone!.sensitive,
+    ).toBe(true);
+    expect(shared.delivery_phone).toEqual({ label: "Phone", semanticType: "text" });
+    expect(() =>
+      importOpenApiCatalogInventory({
+        ...options,
+        operations: [
+          {
+            ...options.operations[0]!,
+            contentParameters: [],
+            exposeFields: ["orderId"],
+            sensitiveFields: ["delivery_phone"],
+            policy,
+          },
+        ],
+      }),
+    ).toThrow(/not one of its exposed fields/);
+  });
+
+  it("warns when a model may read an operation and a personal-looking field is left unmarked", () => {
+    const compiled = compileApprovedOpenApiCatalog(
+      document,
+      inventory,
+      decisions({ policy: { authentication: "session", modelReadable: {} } }),
+    );
+    const warnings = compiled.issues.filter((issue) => issue.path.endsWith(".sensitive"));
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]).toMatchObject({
+      severity: "warning",
+      path: "operations.orders.list.fields.delivery_phone.sensitive",
+    });
+    // Not for an operation no model may read.
+    expect(
+      compileApprovedOpenApiCatalog(document, inventory, decisions()).issues.filter(
+        (issue) => issue.path.endsWith(".sensitive"),
+      ),
+    ).toEqual([]);
+  });
+
+  it("refuses a sensitive mark on a field that was not approved, or named twice", () => {
+    expect(() =>
+      compileApprovedOpenApiCatalog(
+        document,
+        inventory,
+        decisions({ sensitiveFields: ["visitorIp"] }),
+      ),
+    ).toThrow(/sensitive field/);
+    expect(() =>
+      compileApprovedOpenApiCatalog(
+        document,
+        inventory,
+        decisions({ sensitiveFields: ["delivery_phone", "delivery_phone"] }),
+      ),
+    ).toThrow(/sensitive field/);
+    expect(() =>
+      compileApprovedOpenApiCatalog(
+        document,
+        inventory,
+        decisions({ policy: { authentication: "session", modelReadable: { maximumRows: 0 } } }),
+      ),
     ).toThrow();
   });
 });

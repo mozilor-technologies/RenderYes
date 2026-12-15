@@ -132,6 +132,12 @@ export interface OpenApiOperationSelection {
   /** Top-level response fields approved for generated views. */
   exposeFields: readonly string[];
   fields?: Record<string, FieldDescriptor>;
+  /**
+   * Approved fields a model must never be sent, whatever `policy.modelReadable`
+   * says: each becomes `sensitive: true` on the data type. A data type shared
+   * by several operations is sensitive wherever any of them says so.
+   */
+  sensitiveFields?: readonly string[];
   supports?: CapabilitySupport;
   policy: OpenApiOperationPolicy;
   requiredSessionKeys?: readonly string[];
@@ -398,6 +404,13 @@ export interface OpenApiReviewField {
   label: string;
   description?: string;
   semanticType: FieldDescriptor["semanticType"];
+  /**
+   * The field's name or format looks personal or secret (an email, a phone
+   * number, an IP address, a token), so a reviewer letting a model read this
+   * operation should mark it sensitive. A hint only: nothing is hidden until
+   * the decisions list it in `sensitiveFields`.
+   */
+  suggestSensitive?: boolean;
 }
 
 export interface OpenApiOperationInventory {
@@ -456,6 +469,12 @@ export const OpenApiCatalogDecisionsSchema = z.strictObject({
       approvedOutputFields: z.array(z.string().min(1)),
       /** Declares or replaces the selection's `paging`; see `OpenApiPaging`. */
       paging: OpenApiPagingSchema.optional(),
+      /**
+       * Approved output fields a model must never be sent. Each must be one of
+       * `approvedOutputFields`. Whether a model may read the operation at all
+       * is `policy.modelReadable`, absent unless the reviewer sets it.
+       */
+      sensitiveFields: z.array(z.string().min(1)).optional(),
       /**
        * The reviewer's access decision, recorded in the artifact.
        *
@@ -1238,6 +1257,53 @@ function fieldsFromSchema(schema: JsonSchema): Record<string, FieldDescriptor> {
   );
 }
 
+const PERSONAL_TOKENS = new Set([
+  "email",
+  "phone",
+  "mobile",
+  "telephone",
+  "ip",
+  "ipv4",
+  "ipv6",
+  "ssn",
+  "passport",
+  "dob",
+  "birthday",
+  "birthdate",
+  "password",
+  "passwd",
+  "secret",
+  "token",
+  "credential",
+  "credentials",
+  "iban",
+  "address",
+  "street",
+  "postcode",
+  "zipcode",
+]);
+const PERSONAL_RUNS =
+  /firstname|lastname|fullname|surname|dateofbirth|ipaddress|phonenumber|cardnumber|apikey|accesstoken|refreshtoken/;
+const PERSONAL_FORMATS = new Set(["email", "idn-email", "ipv4", "ipv6", "password"]);
+
+/**
+ * Whether a response field looks personal or secret, from its name and its
+ * declared `format`. Read as whole words (`visitor_ip`, `visitorIp`), so
+ * `description` and `shipping` do not match `ip`. Used only to suggest: the
+ * reviewer decides, and a field no pattern catches is theirs to mark.
+ */
+export function looksSensitiveField(name: string, schema: unknown): boolean {
+  const format = isRecord(schema) && typeof schema.format === "string" ? schema.format : "";
+  if (PERSONAL_FORMATS.has(format)) return true;
+  const words = name
+    .replace(/([a-z0-9])([A-Z])/g, "$1 $2")
+    .toLowerCase()
+    .split(/[^a-z0-9]+/)
+    .filter(Boolean);
+  if (words.some((word) => PERSONAL_TOKENS.has(word))) return true;
+  return PERSONAL_RUNS.test(words.join(""));
+}
+
 function descriptionFrom(value: unknown): string | undefined {
   return isRecord(value) && typeof value.description === "string"
     ? value.description
@@ -1588,6 +1654,12 @@ export function createOpenApiCatalogInventory(
         label: field.label,
         semanticType: field.semanticType,
         ...(field.description ? { description: field.description } : {}),
+        ...(looksSensitiveField(
+          id,
+          isRecord(itemSchema.properties) ? itemSchema.properties[id] : undefined,
+        )
+          ? { suggestSensitive: true }
+          : {}),
       })),
       ...(() => {
         const hints = pagingHintsFor(located, document, rawOutputSchema);
@@ -1667,6 +1739,7 @@ export function compileApprovedOpenApiCatalog(
     }
   });
 
+  const modelReadWarnings: OpenApiInventoryIssue[] = [];
   const operations = inventory.operationSelections.map((selection) => {
     const reviewOperation = inventory.operations.find(
       (operation) => operation.capabilityId === selection.capabilityId,
@@ -1693,6 +1766,32 @@ export function compileApprovedOpenApiCatalog(
       throw new Error(
         `Decisions must select at least one output field for capability "${selection.capabilityId}"`,
       );
+    }
+    // A sensitive mark on a field that was not approved would hide nothing and
+    // read as if it did.
+    assertUniqueSubset(
+      approved.sensitiveFields ?? [],
+      approved.approvedOutputFields,
+      "sensitive field",
+      selection.capabilityId,
+    );
+    if (approved.policy.modelReadable) {
+      const marked = new Set(approved.sensitiveFields ?? []);
+      for (const field of reviewOperation.availableOutputFields) {
+        if (
+          field.suggestSensitive &&
+          approved.approvedOutputFields.includes(field.id) &&
+          !marked.has(field.id)
+        ) {
+          modelReadWarnings.push({
+            severity: "warning",
+            path: `operations.${selection.capabilityId}.fields.${field.id}.sensitive`,
+            message:
+              `A model may read "${selection.capabilityId}", and "${field.id}" looks personal ` +
+              "or secret but is not in sensitiveFields. Add it there unless a model is meant to read it.",
+          });
+        }
+      }
     }
 
     const approvedUrlParameters = approved.approvedVisitorParameters
@@ -1731,12 +1830,15 @@ export function compileApprovedOpenApiCatalog(
       policy: approved.policy,
       // The reviewer's paging declaration replaces the selection's, when given.
       ...(paging ? { paging } : {}),
+      // The reviewer's list replaces the selection's, when given: an empty
+      // list is a decision that nothing here is sensitive.
+      ...(approved.sensitiveFields ? { sensitiveFields: approved.sensitiveFields } : {}),
     };
   });
 
   const actions = compileApprovedActions(inventory, decisions);
 
-  return importOpenApiCatalogInventory({
+  const compiled = importOpenApiCatalogInventory({
     document,
     catalog: inventory.catalog,
     source: inventory.source,
@@ -1744,6 +1846,9 @@ export function compileApprovedOpenApiCatalog(
     relationships: inventory.relationships,
     ...(actions.length > 0 ? { actions } : {}),
   });
+  return modelReadWarnings.length > 0
+    ? { ...compiled, issues: [...compiled.issues, ...modelReadWarnings] }
+    : compiled;
 }
 
 /**
@@ -1873,7 +1978,27 @@ export function importOpenApiCatalogInventory(
       selection.resultShape,
       selection.exposeFields,
     );
-    const fields = selection.fields ?? fieldsFromSchema(itemSchema);
+    const declaredFields = selection.fields ?? fieldsFromSchema(itemSchema);
+    const sensitive = new Set(selection.sensitiveFields ?? []);
+    for (const name of sensitive) {
+      if (!Object.hasOwn(declaredFields, name)) {
+        throw new Error(
+          `Capability "${selection.capabilityId}" marks "${name}" sensitive, ` +
+            "but it is not one of its exposed fields",
+        );
+      }
+    }
+    // A mark the selection's own `fields` already carries is kept; the list
+    // only ever adds one.
+    const fields: Record<string, FieldDescriptor> =
+      sensitive.size === 0
+        ? declaredFields
+        : Object.fromEntries(
+            Object.entries(declaredFields).map(([name, field]) => [
+              name,
+              sensitive.has(name) ? { ...field, sensitive: true } : field,
+            ]),
+          );
     const dataTypeDescription =
       selection.dataTypeDescription ??
       (typeof itemSchema.description === "string" ? itemSchema.description : undefined) ??
@@ -1906,6 +2031,31 @@ export function importOpenApiCatalogInventory(
       ...(selection.matchKey ? { matchKey: selection.matchKey } : {}),
     };
     const existing = dataTypes.get(dataType.id);
+    if (existing) {
+      // One data type, several operations: a field any of them calls sensitive
+      // is sensitive for all, since the mark lives on the shared type.
+      const newlySensitive = Object.entries(fields).filter(
+        ([name, field]) =>
+          field.sensitive === true &&
+          existing.fields[name] !== undefined &&
+          existing.fields[name].sensitive !== true,
+      );
+      if (newlySensitive.length > 0) {
+        // A fresh object: `existing.fields` may be the caller's own `fields`.
+        dataTypes.set(dataType.id, {
+          ...existing,
+          fields: {
+            ...existing.fields,
+            ...Object.fromEntries(
+              newlySensitive.map(([name]) => [
+                name,
+                { ...existing.fields[name]!, sensitive: true },
+              ]),
+            ),
+          },
+        });
+      }
+    }
     if (!existing) {
       dataTypes.set(dataType.id, dataType);
     } else if (JSON.stringify(existing.schema) !== JSON.stringify(dataType.schema)) {
@@ -1960,6 +2110,12 @@ export function importOpenApiCatalogInventory(
           : {}),
         ...(selection.policy.cacheTtlSeconds !== undefined
           ? { cacheTtlSeconds: selection.policy.cacheTtlSeconds }
+          : {}),
+        // The owner's approval for a model to read these rows. It was dropped
+        // here, so a reviewer who set it got a capability no model could read
+        // and no word about why.
+        ...(selection.policy.modelReadable !== undefined
+          ? { modelReadable: { ...selection.policy.modelReadable } }
           : {}),
       },
     });

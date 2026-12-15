@@ -254,19 +254,106 @@ function updateApproval(
   capabilityId: string,
   collection: "approvedVisitorParameters" | "approvedOutputFields",
   itemId: string,
+  /** The field's name or format looks personal; see `suggestSensitive`. */
+  looksPersonal = false,
 ): OpenApiCatalogDecisions {
   return {
     ...approval,
-    operations: approval.operations.map((operation) =>
-      operation.capabilityId !== capabilityId
-        ? operation
-        : {
-            ...operation,
-            [collection]: operation[collection].includes(itemId)
-              ? operation[collection].filter((item) => item !== itemId)
-              : [...operation[collection], itemId],
-          },
-    ),
+    operations: approval.operations.map((operation) => {
+      if (operation.capabilityId !== capabilityId) return operation;
+      const removing = operation[collection].includes(itemId);
+      const next = {
+        ...operation,
+        [collection]: removing
+          ? operation[collection].filter((item) => item !== itemId)
+          : [...operation[collection], itemId],
+      };
+      // Keep the sensitive list inside the approved fields, which is what the
+      // compiler requires: a field leaving the views leaves the list, and a
+      // personal-looking field approved while a model may read this starts
+      // out sensitive rather than starts out sent.
+      if (collection !== "approvedOutputFields" || !operation.sensitiveFields) {
+        return next;
+      }
+      const sensitive = operation.sensitiveFields.filter((item) => item !== itemId);
+      return {
+        ...next,
+        sensitiveFields: !removing && looksPersonal ? [...sensitive, itemId] : sensitive,
+      };
+    }),
+  };
+}
+/**
+ * Switches model reading for one operation. Off removes both the policy entry
+ * and the sensitive list, so a review that never turned it on produces the
+ * same decisions file, and the same catalog, as before the switch existed.
+ */
+function setApprovalModelReadable(
+  approval: OpenApiCatalogDecisions,
+  review: OpenApiOperationInventory,
+  on: boolean,
+): OpenApiCatalogDecisions {
+  return {
+    ...approval,
+    operations: approval.operations.map((operation) => {
+      if (operation.capabilityId !== review.capabilityId) return operation;
+      const { sensitiveFields: _sensitive, ...rest } = operation;
+      const { modelReadable: _readable, ...policy } = operation.policy;
+      if (!on) return { ...rest, policy };
+      return {
+        ...rest,
+        policy: { ...policy, modelReadable: {} },
+        // Starts with every approved field that looks personal already ticked.
+        sensitiveFields: review.availableOutputFields
+          .filter(
+            (field) =>
+              field.suggestSensitive && operation.approvedOutputFields.includes(field.id),
+          )
+          .map((field) => field.id),
+      };
+    }),
+  };
+}
+function toggleApprovalSensitive(
+  approval: OpenApiCatalogDecisions,
+  capabilityId: string,
+  fieldId: string,
+): OpenApiCatalogDecisions {
+  return {
+    ...approval,
+    operations: approval.operations.map((operation) => {
+      if (operation.capabilityId !== capabilityId) return operation;
+      const current = operation.sensitiveFields ?? [];
+      return {
+        ...operation,
+        sensitiveFields: current.includes(fieldId)
+          ? current.filter((item) => item !== fieldId)
+          : [...current, fieldId],
+      };
+    }),
+  };
+}
+function setApprovalModelReadRows(
+  approval: OpenApiCatalogDecisions,
+  capabilityId: string,
+  maximumRows: number | undefined,
+): OpenApiCatalogDecisions {
+  return {
+    ...approval,
+    operations: approval.operations.map((operation) => {
+      if (operation.capabilityId !== capabilityId || !operation.policy.modelReadable) {
+        return operation;
+      }
+      const { maximumRows: _rows, ...limits } = operation.policy.modelReadable;
+      return {
+        ...operation,
+        policy: {
+          ...operation.policy,
+          modelReadable:
+            maximumRows === undefined ? limits : { ...limits, maximumRows },
+        },
+      };
+    }),
   };
 }
 function setApprovalAuthentication(
@@ -346,6 +433,123 @@ function ApprovalList({
         </li>
       ))}
     </ul>
+  );
+}
+
+/**
+ * The reviewer's decision on whether a model may read an operation's rows, and
+ * which approved fields it must never be sent. Off unless switched on here.
+ */
+function ModelReadSection({
+  review,
+  decision,
+  onSwitch,
+  onToggleSensitive,
+  onRows,
+}: {
+  review: OpenApiOperationInventory;
+  decision: OpenApiCatalogDecisions["operations"][number];
+  onSwitch: (on: boolean) => void;
+  onToggleSensitive: (fieldId: string) => void;
+  onRows: (rows: number | undefined) => void;
+}) {
+  const limits = decision.policy.modelReadable;
+  const on = limits !== undefined;
+  const sensitive = decision.sensitiveFields ?? [];
+  const approved = review.availableOutputFields.filter((field) =>
+    decision.approvedOutputFields.includes(field.id),
+  );
+  const sent = approved.filter((field) => !sensitive.includes(field.id));
+  return (
+    <section className="review-section">
+      <div className="section-copy">
+        <h3>Let the AI read this data</h3>
+        <p>
+          <strong>Off</strong>, the AI only chooses which view to show and never sees
+          these rows. <strong>On</strong>, it can answer questions about them in
+          words, because your server sends it the approved fields.
+        </p>
+      </div>
+      <div className="model-read">
+        <label className="switch-row">
+          <input
+            type="checkbox"
+            role="switch"
+            aria-label={`Let the AI read ${review.purpose}`}
+            checked={on}
+            onChange={(event) => onSwitch(event.target.checked)}
+          />
+          <span>
+            <strong>{on ? "The AI may read this data" : "The AI cannot read this data"}</strong>
+            <small>
+              {on
+                ? `${sent.length} of ${approved.length} approved fields can be sent.`
+                : "Off unless you switch it on."}
+            </small>
+          </span>
+        </label>
+        {on ? (
+          <>
+            <p className="form-hint">
+              Rows sent to the AI leave your server for your model provider. Tick{" "}
+              <strong>Sensitive</strong> on any field that must stay out. A sensitive
+              field still appears in the visitor&apos;s own views.
+            </p>
+            {approved.length ? (
+              <ul className="approval-list">
+                {approved.map((field) => {
+                  const marked = sensitive.includes(field.id);
+                  return (
+                    <li key={field.id} className={marked ? "sensitive" : "approved"}>
+                      <label>
+                        <input
+                          type="checkbox"
+                          aria-label={`Sensitive, never send ${field.label} to the AI`}
+                          checked={marked}
+                          onChange={() => onToggleSensitive(field.id)}
+                        />
+                        <span>
+                          <strong>{field.label}</strong>
+                          <code>{field.id}</code>
+                          <small>
+                            {marked
+                              ? "Sensitive: never sent to the AI."
+                              : "Sent to the AI when it reads this data."}
+                          </small>
+                          {field.suggestSensitive && !marked ? (
+                            <em>
+                              Looks personal or secret. Tick it unless the AI is meant to
+                              read it.
+                            </em>
+                          ) : null}
+                        </span>
+                      </label>
+                    </li>
+                  );
+                })}
+              </ul>
+            ) : (
+              <p className="muted">Approve at least one field above first.</p>
+            )}
+            <label className="field">
+              <span>Most rows in one read</span>
+              <input
+                type="number"
+                min={1}
+                step={1}
+                inputMode="numeric"
+                placeholder="20"
+                value={limits.maximumRows ?? ""}
+                onChange={(event) => {
+                  const rows = Number.parseInt(event.target.value, 10);
+                  onRows(Number.isInteger(rows) && rows > 0 ? rows : undefined);
+                }}
+              />
+            </label>
+          </>
+        ) : null}
+      </div>
+    </section>
   );
 }
 
@@ -1320,6 +1524,9 @@ function OpenApiReviewAppV2() {
                                 selectedReview.capabilityId,
                                 "approvedOutputFields",
                                 id,
+                                selectedReview.availableOutputFields.find(
+                                  (field) => field.id === id,
+                                )?.suggestSensitive === true,
                               )
                             : current,
                         )
@@ -1328,6 +1535,39 @@ function OpenApiReviewAppV2() {
                       kind="field"
                     />
                   </section>
+                  <ModelReadSection
+                    review={selectedReview}
+                    decision={approvalFor(approval, selectedReview.capabilityId)}
+                    onSwitch={(on) =>
+                      setApproval((current) =>
+                        current
+                          ? setApprovalModelReadable(current, selectedReview, on)
+                          : current,
+                      )
+                    }
+                    onToggleSensitive={(id) =>
+                      setApproval((current) =>
+                        current
+                          ? toggleApprovalSensitive(
+                              current,
+                              selectedReview.capabilityId,
+                              id,
+                            )
+                          : current,
+                      )
+                    }
+                    onRows={(rows) =>
+                      setApproval((current) =>
+                        current
+                          ? setApprovalModelReadRows(
+                              current,
+                              selectedReview.capabilityId,
+                              rows,
+                            )
+                          : current,
+                      )
+                    }
+                  />
                 </section>
               </section>
               {reviewStep === "approve" ? (

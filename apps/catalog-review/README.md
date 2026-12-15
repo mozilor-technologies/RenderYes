@@ -19,6 +19,13 @@ or a review-export bundle, depending on the selected flow. Keep decisions in
 source control. Keep server bindings server-side: they contain operation and
 endpoint detail and must never reach a browser or planner.
 
+In the OpenAPI flow each operation also has a **Let the AI read this data**
+switch. It is off until you turn it on. On, a model may be sent the approved
+fields of that operation's rows, so it can answer a visitor's question in words,
+and each approved field gets a **Sensitive** checkbox that keeps it out. Fields
+that look personal or secret start ticked. A sensitive field still appears in the
+visitor's own views.
+
 To publish from the UI, connect it to a running RenderYes host:
 
 ```bash

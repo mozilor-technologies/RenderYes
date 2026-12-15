@@ -312,7 +312,9 @@ decision when the agent is set up. Views shown as cards never reach the model:
 it is told which components were shown, not the values in them.
 
 **How it may change things.** A tool that changes state does so in one of two
-ways, chosen per tool by the owner. With `confirm`, it runs only on the
+ways, chosen per tool by the owner. A tool that creates, deletes, publishes,
+sends or charges must use `confirm`. A typed request is enough only for a
+change the person can undo. With `confirm`, it runs only on the
 visitor's press of a confirm card, with the input the card showed, and at most
 once. Without it, it runs when the model calls it, which the model is told to
 do only when the person asked for that change. Every tool call is recorded with

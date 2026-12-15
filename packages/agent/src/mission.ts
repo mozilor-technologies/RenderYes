@@ -3,8 +3,9 @@
  * steps, and code, not the model, decides where it stands.
  *
  * - Progress is computed every time from the state and the host's `facts`
- *   (things true in the outside world, like "email verified"). The model can
- *   neither skip a step nor claim one is done.
+ *   (things true in the outside world, like "email verified"). The model cannot
+ *   skip a step, nor claim one is done when its `done` reads facts; a step
+ *   whose `done` reads state completes through `update_state`, checked below.
  * - The model changes the state only through `update_state`, and every change
  *   is checked against the host's schema and `check` before it is kept.
  * - A question asked with `ask` is answered by code first: a typed yes, an

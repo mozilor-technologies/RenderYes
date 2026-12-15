@@ -12,13 +12,19 @@ It has two modes:
 
 What it holds to, in both modes:
 
-- **The model never sees data values.** `show_view` hands the model which
+- **Views never reach the model.** `show_view` tells the model which
   components and sources a view used, never the rows. Cards go to the visitor
   only.
-- **What a tool returns reaches only the model.** The visitor sees the reply
-  and the cards; a tool's error detail goes to `onError`.
-- **The agent proposes; only the visitor's press runs an action.** The agent
-  holds no action tools of its own.
+- **The model sees what your tools return, and nothing else.** Which tools it
+  has is your decision. For reading a signed-in person's data, return the
+  `modelText` of the view server's `readForModel(...)`, which holds only
+  approved, non-sensitive fields.
+- **A tool's result reaches only the model.** The visitor sees the reply and
+  the cards; an error's detail goes to `onError`.
+- **Changes that matter wait for a press.** A tool with `confirm` runs only on
+  the person's press, once, with the input the card showed. Use it for anything
+  that creates, deletes, publishes, sends or charges; a typed request is enough
+  only for a change the person can undo.
 
 ## Setup
 

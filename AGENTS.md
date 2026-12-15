@@ -25,7 +25,7 @@ Product mission and product character live solely in `docs/PRODUCT.md`; this fil
 7. **Reversible enhancement.** The full website is always reachable. The custom view must not destructively rewrite or break the original page.
 8. **Deterministic interaction.** Sorting, filtering, calculation, rendering, persistence, and ordinary UI changes should use normal code rather than repeated model calls.
 9. **Save intent, not generated HTML.** Saved views store a versioned intent and view manifest, then resolve against current content when reopened.
-10. **Safe actions.** Read-only composition comes first. Sensitive or state-changing operations require explicit registration, server-side authorization, validation, confirmation, and auditing.
+10. **Safe actions.** Read-only composition comes first. Sensitive or state-changing operations require explicit registration, server-side authorization, validation and auditing, and confirmation by the person's press. The one exception is an agent tool the owner registers for a change the person can undo, which may run on the person's typed request (`docs/PRODUCT.md`, 2026-12-15).
 11. **Accessible by construction.** Prefer publisher-owned or tested components over unconstrained markup generation.
 12. **Privacy by default.** Do not train on visitor prompts or retain personal intent without explicit product policy and consent.
 

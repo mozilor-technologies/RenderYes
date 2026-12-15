@@ -305,11 +305,15 @@ only a way to build and revise that view. `@renderyes/agent` adds a second way
 in, for owners who want it: a conversation, with a model that calls the
 owner's tools and shows RenderYes views as cards. It is an alternative to
 composing views, not a replacement, and a site without it works as before.
+The 2026-12-14 record's lines that nothing changes without a press and nothing
+is stored describe the runtime's own model reads; the agent follows this record.
 
 **What the model may see.** The agent's model sees what the owner's tools
 return. Which tools it has, and so which data it can reach, is the owner's
 decision when the agent is set up. Views shown as cards never reach the model:
-it is told which components were shown, not the values in them.
+it is told which components were shown, not the values in them. For a
+signed-in person's own data, a tool can return `readForModel`'s `modelText`
+(2026-12-14), so only approved, non-sensitive fields reach the model.
 
 **How it may change things.** A tool that changes state does so in one of two
 ways, chosen per tool by the owner. A tool that creates, deletes, publishes,

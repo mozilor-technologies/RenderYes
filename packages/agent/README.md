@@ -240,6 +240,10 @@ owner) and refuses with 429 and `Retry-After`. The spend cap is off until set;
 it is checked before every model call and is shared by the whole agent.
 `cost` defaults to input plus output tokens.
 
+Before a site goes public, set `spend`, and key `requests` by IP for visitors
+who have not signed in. Until sign-in the conversation owner is a cookie the
+visitor holds, so a fresh cookie starts a fresh count.
+
 ## Records
 
 Every turn is recorded: trigger, outcome, steps before and after, model calls

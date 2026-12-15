@@ -134,13 +134,14 @@ export default function Home(): ReactNode {
               {PIPELINE}
             </CodeBlock>
             <p className={styles.note}>
-              The model chooses <em>what to show</em>. It never holds a credential
-              and never sets an identity parameter — those are declared in your
-              catalog and injected server-side — and it sees no row unless you mark
-              that capability model-readable, and then only the signed-in
+              The planner chooses <em>what to show</em>. It never holds a
+              credential and never sets an identity parameter — those are declared
+              in your catalog and injected server-side — and it sees no row unless
+              you mark that capability model-readable, and then only the signed-in
               visitor&apos;s own approved, non-sensitive fields. The blast radius of a
               bad generation is a layout you can undo, not data you cannot
-              un-leak.
+              un-leak. The optional agent is a separate model: it sees what your
+              own tools return, and changes things only through them.
             </p>
           </div>
         </section>

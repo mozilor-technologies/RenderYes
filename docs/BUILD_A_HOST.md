@@ -94,6 +94,11 @@ dependency, even when the frontend already declares it.
 
 ### Security and trust boundaries
 
+This table is the planner's: "model" here is the one that composes views. The
+optional agent (`@renderyes/agent`) runs its own model, which sees what your
+tools return and changes things only through them; its README and
+`docs/PRODUCT.md` (2026-12-15) say how.
+
 | Item       | Model may see/select                                                                             | Server only                                                 |
 | ---------- | ------------------------------------------------------------------------------------------------ | ----------------------------------------------------------- |
 | Capability | Planner-safe ID, purpose, input schema, output type/shape, advertised operations and safe limits | Runtime function, transport binding, private source details |

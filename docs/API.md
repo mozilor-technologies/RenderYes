@@ -58,7 +58,14 @@ package renders a list of cards fed from outside; it fetches nothing.
 - `useViewThread(cards)` returns `{ entries, pinned }` for a host's own
   layout; `placeCard`, `threadEntries` and `applyThreadEvent(cards, event)`
   (folds a stream: `CARD` places its card, every other event is ignored) are
-  the same rules as functions.
+  the same rules as functions. `applyThreadEvent` keeps one card per slot, the
+  newest, and writes the slot's history on it as `slotIds` (every id the slot
+  has held, the first one first), so the slot keeps its key and its state
+  across revisions; keep the cards it returns as they are, and do not copy
+  `slotIds` from a stream.
+- A later message set for a view on screen — a revised card, a refinement — is
+  applied after React has rendered and before the browser paints, never during
+  the render.
 - `onAction` reports after a press went where it always goes — the service
   for an action the component `runs`, confirmation included, or the host
   page — as `{ cardId, surfaceId, componentId, actionName, status, code?,

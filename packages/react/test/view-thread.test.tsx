@@ -151,6 +151,28 @@ describe("placing cards", () => {
   });
 });
 
+// First among the rendering tests on purpose: React reports this warning once
+// per pair of components, so a test that runs after another update would pass
+// on a warning already spent.
+describe("updating a card on screen", () => {
+  it("applies an update to a card on screen without React reporting an update during render", async () => {
+    const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const view = render(<Harness cards={[card("t1", "open")]} />);
+      await waitFor(() => expect(screen.getByText("open")).toBeTruthy());
+      view.rerender(<Harness cards={[card("t1", "step 2")]} />);
+      await waitFor(() => expect(screen.getByText("step 2")).toBeTruthy());
+      view.rerender(<Harness cards={[card("t1", "step 3")]} />);
+      await waitFor(() => expect(screen.getByText("step 3")).toBeTruthy());
+      const reported = errors.mock.calls.map((call) => String(call[0]));
+      expect(reported.filter((line) => line.includes("while rendering a different component"))).toEqual([]);
+      expect(reported).toEqual([]);
+    } finally {
+      errors.mockRestore();
+    }
+  });
+});
+
 describe("rendering the thread", () => {
   it("shows one surface per card, pinned cards above, and keeps a revised card's state in place", async () => {
     const view = render(
@@ -190,6 +212,41 @@ describe("rendering the thread", () => {
     expect(screen.getByText("step 2")).toBeTruthy();
     expect(renderedIds(view.container)).toEqual(["m", "t1b", "t2"]);
     expect(screen.getByTestId("count-t1b").textContent).toBe("2");
+  });
+
+  it("keeps a slot's state when the cards come folded through applyThreadEvent, which holds only the newest card of a slot", async () => {
+    let cards = applyThreadEvent([], { type: "CARD", data: { card: card("t1", "open") } });
+    const view = render(<Harness cards={cards} />);
+    await waitFor(() => expect(screen.getByTestId("count-t1")).toBeTruthy());
+    fireEvent.click(screen.getByTestId("count-t1"));
+    fireEvent.click(screen.getByTestId("count-t1"));
+
+    // A revision, then a revision of the revision: the list holds one card
+    // each time, and the slot is still the first card's.
+    cards = applyThreadEvent(cards, {
+      type: "CARD",
+      data: { card: card("t1b", "reopened", { replaces: "t1" }) },
+    });
+    expect(cards.map((entry) => entry.id)).toEqual(["t1b"]);
+    expect(threadEntries(cards).map((entry) => [entry.key, entry.ids])).toEqual([
+      ["t1", ["t1", "t1b"]],
+    ]);
+    view.rerender(<Harness cards={cards} />);
+    await waitFor(() => expect(screen.getByText("reopened")).toBeTruthy());
+    expect(screen.getByTestId("count-t1b").textContent).toBe("2");
+
+    cards = applyThreadEvent(cards, {
+      type: "CARD",
+      data: { card: card("t1c", "closed", { replaces: "t1b" }) },
+    });
+    // The first id re-sent later still lands in the same slot.
+    expect(
+      threadEntries(applyThreadEvent(cards, { type: "CARD", data: { card: card("t1", "again") } }))
+        .map((entry) => [entry.key, entry.card.id]),
+    ).toEqual([["t1", "t1"]]);
+    view.rerender(<Harness cards={cards} />);
+    await waitFor(() => expect(screen.getByText("closed")).toBeTruthy());
+    expect(screen.getByTestId("count-t1c").textContent).toBe("2");
   });
 
   it("reports a press with the card it came from and what came of it", async () => {

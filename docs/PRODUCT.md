@@ -267,8 +267,8 @@ default, decided per capability (per resource) in the catalog review, never by a
 - Never a field marked `sensitive: true` (visitor IPs, emails, tokens, anything the owner flags). Code
   removes them before the model sees anything, and the review suggests the flag for fields that look like
   emails, IP addresses or secrets.
-- Never a query that filters, sorts, groups or counts by a `sensitive` field, which could read it back
-  indirectly. Counts and other aggregates the query asks for are computed by code, over approved
+- Never a query that names a field outside that same list — a `sensitive` one, or one the catalog never
+  declared — in a filter, sort, grouping, count or projection, which could read it back indirectly. Counts and other aggregates the query asks for are computed by code, over approved
   fields, so the model is handed figures rather than left to work them out.
 - Never more than a capped number of rows and characters per request, set by the owner.
 - Always as quoted data, in an envelope that says it is untrusted content. Text inside a record is never

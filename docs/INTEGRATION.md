@@ -948,8 +948,12 @@ What the model receives is decided by code:
   exactly as in a compose, and a `params` key naming a session key is refused
   (`IDENTITY_IN_PARAMS`). The executor's usual gates apply — authentication,
   permissions, the host veto, params and query validation.
-- No query that filters, sorts, groups, counts or projects a `sensitive` field
-  (`SENSITIVE_FIELD_IN_QUERY`), even if the field is listed as filterable. A
+- A query held to that same list. Naming a field is a way to read it ("count
+  the rows whose email is x" answers one or zero), so a filter, sort, grouping,
+  aggregate or projection may name only a declared, non-sensitive field:
+  a `sensitive` one is refused with `SENSITIVE_FIELD_IN_QUERY`, even if it is
+  listed as filterable, and anything else with `UNDECLARED_FIELD_IN_QUERY`. A
+  sort or projection may also name a column the same query computes. A
   grouped or aggregated query is handed to the model as its group keys and one
   column per aggregate, computed by code: ask for
   `{ groupBy: ["category"], aggregates: [{ op: "count", as: "cookies" }] }` and
@@ -968,6 +972,11 @@ number from a wrong one that is also in the rows — "which lasts longest?" can
 be answered with a real but smaller value — so answer superlatives and totals
 with a query (`sort` plus `limit: 1`, or an aggregate) and let the model only
 phrase the result.
+
+`readForModel` is not gated by `allowCompose`: that hook bounds what a compose
+spends on model calls, and a read makes none. It has no visitor route; your own
+code decides when to call it, so rate-limit the endpoint you call it from.
+`host.allowExecution` still applies to the read.
 
 Turning a capability model-readable sends that visitor's rows to your model
 provider. Check its retention and training terms and say so in your privacy

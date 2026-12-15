@@ -165,7 +165,7 @@ import {
   buildModelRead,
   modelReadLimits,
   modelReadableFields,
-  sensitiveFieldsNamedIn,
+  unreadableQueryFields,
   type ModelReadResult,
   type ModelReadableSummary,
 } from "./model-read.js";
@@ -1961,9 +1961,16 @@ export interface ViewServer<Session> {
    * returns its rows rebuilt for a model: only the data type's declared
    * fields, never a `sensitive` one, capped, and wrapped as quoted untrusted
    * content (`modelText`). Identity comes from the session exactly as in a
-   * compose; a param naming a session key is refused. Nothing here calls a
-   * model — the caller writes the explanation, and may check its figures with
+   * compose; a param naming a session key is refused, and so is a query
+   * naming any field outside that same list. Nothing here calls a model — the
+   * caller writes the explanation, and may check its figures with
    * `checkGroundedNumbers` (docs/PRODUCT.md, 2026-12-14).
+   *
+   * Not gated by `allowCompose`: that hook bounds what a compose spends on
+   * model calls, and this makes none. It is a library method with no visitor
+   * route, called by the host's own code, which decides when; a host that
+   * calls it from a visitor-facing endpoint of its own rate-limits that
+   * endpoint. `host.allowExecution` still applies to the read itself.
    */
   readForModel(input: {
     catalogId: string;
@@ -5531,10 +5538,19 @@ export function createViewServer<Session>(
     if (!dataType) {
       return refused("NOT_MODEL_READABLE", "This data has no declared fields to read.");
     }
-    if (sensitiveFieldsNamedIn(dataType, payload.query).length > 0) {
+    // The query is held to the allowlist the rows are rebuilt from, before
+    // anything is fetched: naming a field is a way to read it.
+    const unreadable = unreadableQueryFields(dataType, payload.query);
+    if (unreadable.sensitive.length > 0) {
       return refused(
         "SENSITIVE_FIELD_IN_QUERY",
         "A field the owner marked sensitive cannot be filtered, sorted, grouped or counted for a model.",
+      );
+    }
+    if (unreadable.undeclared.length > 0) {
+      return refused(
+        "UNDECLARED_FIELD_IN_QUERY",
+        "A query for a model may name only the fields this data declares.",
       );
     }
     const params = payload.params ?? {};

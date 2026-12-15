@@ -149,8 +149,11 @@ Visitor routes are called by `@renderyes/react`; admin routes are gated by
   `maximumRows` / `maximumCharacters` (defaults `DEFAULT_MODEL_READ_ROWS`,
   `DEFAULT_MODEL_READ_CHARACTERS`), with a ready-to-send `modelText`. Refusals
   carry a `code`: `NOT_MODEL_READABLE`, `IDENTITY_IN_PARAMS`,
-  `SENSITIVE_FIELD_IN_QUERY`, or the executor's. A grouped or aggregated query
-  returns its group keys and computed aggregate columns.
+  `SENSITIVE_FIELD_IN_QUERY`, `UNDECLARED_FIELD_IN_QUERY` (a query may name
+  only the declared, non-sensitive fields, plus a column it computes itself in
+  a sort or projection), or the executor's. A grouped or aggregated query
+  returns its group keys and computed aggregate columns. Not gated by
+  `allowCompose`; `host.allowExecution` applies.
   `checkGroundedNumbers(text, rows)` reports numbers in an explanation that no
   row value accounts for. Server methods only; no visitor route.
 - Every `ok: false` compose carries `unanswered: { code, needs }`, a code from a

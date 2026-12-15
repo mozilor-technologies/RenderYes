@@ -12,7 +12,7 @@ reaches the planner manifest. `readForModel` runs one request for the visitor's
 session through the executor's usual gates and returns its rows rebuilt from the
 declared, non-sensitive fields only, capped, with a ready-to-send `modelText`
 that quotes them as untrusted data; a param naming a session key is refused, and
-so is a query naming a sensitive field. A grouped or aggregated query is handed
+so is a query naming any field outside that same list (sensitive or undeclared). A grouped or aggregated query is handed
 over as its group keys and code-computed aggregate columns.
 `listModelReadable` lists what may be read, and `checkGroundedNumbers` reports
 numbers in an explanation that no row value accounts for. The runtime makes no

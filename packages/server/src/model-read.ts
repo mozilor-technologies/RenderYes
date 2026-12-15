@@ -73,7 +73,8 @@ export interface ModelReadRefusal {
   catalogId: string;
   capabilityId: string;
   /**
-   * `NOT_MODEL_READABLE`, `IDENTITY_IN_PARAMS`, or the executor's own code
+   * `NOT_MODEL_READABLE`, `IDENTITY_IN_PARAMS`, `SENSITIVE_FIELD_IN_QUERY`,
+   * `UNDECLARED_FIELD_IN_QUERY`, or the executor's own code
    * (`AUTHENTICATION_REQUIRED`, `PERMISSION_DENIED`, `INVALID_PARAMS`, ...).
    */
   code: string;
@@ -97,42 +98,57 @@ export function modelReadableFields(dataType: DataTypeDescriptor): ModelReadable
 }
 
 /**
- * Every field a query names — in a filter, at any depth, a sort, a grouping,
- * an aggregate or a projection. A sensitive field named anywhere here could be
- * read back indirectly (a count of rows whose IP is x), so naming one refuses
- * the read, whether or not the owner also listed it as filterable.
+ * The fields a query names that a model may not read, checked against the same
+ * allowlist the rows are rebuilt from.
+ *
+ * Naming a field is a way to read it without seeing it: "count the rows whose
+ * email is x" answers one or zero, and a grouping by it returns how many
+ * distinct values there are. So a filter, at any depth, a grouping and an
+ * aggregate may name only a declared, non-sensitive field. A sort and a
+ * projection run after aggregation, over its output, so they may also name a
+ * column this same query computes (`aggregate.as`) — and only then: on a plain
+ * read an alias is not a field.
+ *
+ * The catalog compiler already refuses to advertise an undeclared field as
+ * filterable, sortable or groupable, and the executor's query validation
+ * refuses what the capability does not advertise. This check does not lean on
+ * either: what a model is handed and what a model's read may ask about are
+ * decided in one place, by one list.
  */
-export function fieldsNamedIn(query: QuerySpec | undefined): string[] {
-  if (!query) return [];
-  const named = new Set<string>();
+export function unreadableQueryFields(
+  dataType: DataTypeDescriptor,
+  query: QuerySpec | undefined,
+): { sensitive: string[]; undeclared: string[] } {
+  if (!query) return { sensitive: [], undeclared: [] };
+  const readable = new Set(modelReadableFields(dataType).map((field) => field.path));
+  const computed = new Set((query.aggregates ?? []).map((aggregate) => aggregate.as));
+  const sensitive = new Set<string>();
+  const undeclared = new Set<string>();
+  const check = (field: string, mayBeComputed: boolean): void => {
+    if (readable.has(field) || (mayBeComputed && computed.has(field))) return;
+    (dataType.fields[field]?.sensitive === true ? sensitive : undeclared).add(field);
+  };
   const walk = (node: unknown): void => {
     if (node === null || typeof node !== "object") return;
     const entry = node as { field?: unknown; conditions?: unknown };
-    if (typeof entry.field === "string") named.add(entry.field);
+    if (typeof entry.field === "string") check(entry.field, false);
     if (Array.isArray(entry.conditions)) entry.conditions.forEach(walk);
   };
   walk(query.filter);
-  for (const sort of query.sort ?? []) named.add(sort.field);
-  for (const field of query.groupBy ?? []) named.add(field);
+  for (const field of query.groupBy ?? []) check(field, false);
   for (const aggregate of query.aggregates ?? []) {
-    if (aggregate.field) named.add(aggregate.field);
+    if (aggregate.field) check(aggregate.field, false);
   }
-  for (const field of query.project ?? []) named.add(field);
-  return [...named];
-}
-
-export function sensitiveFieldsNamedIn(
-  dataType: DataTypeDescriptor,
-  query: QuerySpec | undefined,
-): string[] {
-  return fieldsNamedIn(query).filter((field) => dataType.fields[field]?.sensitive === true);
+  for (const sort of query.sort ?? []) check(sort.field, true);
+  for (const field of query.project ?? []) check(field, true);
+  return { sensitive: [...sensitive], undeclared: [...undeclared] };
 }
 
 /**
  * The columns a model may see for this query. A plain read: the declared,
  * non-sensitive fields. A grouped or aggregated read: its group keys and one
  * column per aggregate, computed by code over fields already checked by
- * `sensitiveFieldsNamedIn` — the numbers a model would otherwise be tempted to
+ * `unreadableQueryFields` — the numbers a model would otherwise be tempted to
  * work out itself.
  */
 export function modelReadableColumns(

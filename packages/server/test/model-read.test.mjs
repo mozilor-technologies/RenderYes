@@ -18,6 +18,7 @@ import {
   hashCapabilityCatalog,
 } from "@renderyes/capability-catalog";
 import { checkGroundedNumbers, createViewServer } from "../dist/index.js";
+import { unreadableQueryFields } from "../dist/model-read.js";
 
 const COOKIE_SCHEMA = {
   type: "object",
@@ -96,11 +97,12 @@ function catalog({ cookiesReadable = { maximumRows: 10 }, lawsReadable = {} } = 
         requiredSessionKeys: ["accountId"],
         sourceIds: ["api"],
         // visitorIp is listed as filterable on purpose: a sensitive mark must win over it.
+        // (An undeclared field cannot be listed at all: the catalog compiler refuses it.)
         supports: {
           filterFields: ["category", "visitorIp"],
           sortFields: ["name"],
           groupFields: ["category"],
-          aggregates: ["count"],
+          aggregates: ["count", "maximum"],
         },
         policy: {
           authentication: "session",
@@ -195,7 +197,12 @@ async function fixture(options) {
         identity.accountId ? { "x-account": String(identity.accountId) } : {},
     },
   });
-  await server.publishReviewedCatalog({ catalog: catalog(options), bindings, baseUrl: upstream.baseUrl });
+  try {
+    await server.publishReviewedCatalog({ catalog: catalog(options), bindings, baseUrl: upstream.baseUrl });
+  } catch (error) {
+    await upstream.close();
+    throw error;
+  }
   const read = (capabilityId, account, extra = {}) =>
     server.readForModel({ catalogId: "consent", capabilityId, request: { account }, ...extra });
   return { server, upstream, read };
@@ -401,6 +408,126 @@ test("a sensitive field cannot be filtered, sorted, grouped or counted for a mod
       assert.equal(result.code, "SENSITIVE_FIELD_IN_QUERY", JSON.stringify(query));
     }
     assert.deepEqual(upstream.fetched, [], "none of them reached the upstream");
+  } finally {
+    await upstream.close();
+  }
+});
+
+test("a query may name only fields the model may read: an undeclared field cannot be probed by a count or a filter", async () => {
+  const { upstream, read } = await fixture();
+  try {
+    // "Is there a row whose email is x?" answers 1 or 0 without the model ever seeing an email.
+    const probes = [
+      {
+        filter: { combine: "all", conditions: [{ field: "email", operator: "eq", value: "owner@a.example" }] },
+        aggregates: [{ op: "count", as: "n" }],
+      },
+      { filter: { combine: "all", conditions: [{ field: "email", operator: "eq", value: "owner@a.example" }] } },
+      { groupBy: ["email"], aggregates: [{ op: "count", as: "n" }] },
+      { sort: [{ field: "email", direction: "asc" }], limit: 1 },
+      { project: ["name", "email"] },
+      { aggregates: [{ op: "maximum", field: "email", as: "top" }] },
+    ];
+    for (const query of probes) {
+      const result = await read("cookies.list", "acct1", { query });
+      assert.equal(result.ok, false, JSON.stringify(query));
+      assert.equal(result.code, "UNDECLARED_FIELD_IN_QUERY", JSON.stringify(query));
+    }
+    assert.deepEqual(upstream.fetched, [], "none of them reached the upstream");
+
+    // A computed column is not a field: a breakdown may still be sorted by its own count.
+    const sorted = await read("cookies.list", "acct1", {
+      query: {
+        groupBy: ["category"],
+        aggregates: [{ op: "count", as: "cookies" }],
+        sort: [{ field: "cookies", direction: "desc" }],
+      },
+    });
+    assert.equal(sorted.ok, true, sorted.ok ? "" : `${sorted.code}: ${sorted.reason}`);
+    // But an alias is no way in for a plain read.
+    const alias = await read("cookies.list", "acct1", { query: { sort: [{ field: "cookies", direction: "desc" }] } });
+    assert.equal(alias.code, "UNDECLARED_FIELD_IN_QUERY");
+  } finally {
+    await upstream.close();
+  }
+});
+
+test("the query allowlist stands on its own, without the executor's validation behind it", () => {
+  const cookie = catalog().dataTypes[0];
+  const names = (query) => unreadableQueryFields(cookie, query);
+  assert.deepEqual(names(undefined), { sensitive: [], undeclared: [] });
+  assert.deepEqual(
+    names({
+      filter: { combine: "all", conditions: [{ field: "category", operator: "eq", value: "x" }] },
+      groupBy: ["category"],
+      aggregates: [{ op: "count", as: "n" }],
+      sort: [{ field: "n", direction: "desc" }],
+      project: ["category", "n"],
+    }),
+    { sensitive: [], undeclared: [] },
+  );
+  // Nested filter groups, every clause, both kinds at once.
+  assert.deepEqual(
+    names({
+      filter: {
+        combine: "any",
+        conditions: [
+          { combine: "all", conditions: [{ field: "email", operator: "eq", value: "x" }] },
+          { field: "visitorIp", operator: "eq", value: "y" },
+        ],
+      },
+      groupBy: ["ownerId"],
+      aggregates: [{ op: "maximum", field: "secret", as: "category" }],
+      sort: [{ field: "internalNote", direction: "asc" }],
+      project: ["name", "password"],
+    }),
+    { sensitive: ["visitorIp"], undeclared: ["email", "ownerId", "secret", "internalNote", "password"] },
+  );
+  // An alias opens nothing: it is a column only of the query that computes it,
+  // and only for the clauses that run after aggregation.
+  assert.deepEqual(names({ sort: [{ field: "n", direction: "asc" }] }).undeclared, ["n"]);
+  assert.deepEqual(
+    names({ groupBy: ["n"], aggregates: [{ op: "count", as: "n" }] }).undeclared,
+    ["n"],
+  );
+  assert.deepEqual(
+    names({
+      filter: { combine: "all", conditions: [{ field: "n", operator: "eq", value: 1 }] },
+      aggregates: [{ op: "count", as: "n" }],
+    }).undeclared,
+    ["n"],
+  );
+});
+
+test("the host's veto still stops a model read, though allowCompose is not asked", async () => {
+  const upstream = await startUpstream();
+  let composeGateAsked = 0;
+  const server = createViewServer({
+    host: {
+      isAuthenticated: (session) => Boolean(session.accountId),
+      hasPermission: () => true,
+      getSessionValue: (session, key) => session[key],
+      allowExecution: () => ({ allowed: false, code: "TOO_MANY", reason: "Try again in a minute." }),
+    },
+    resolveSession: (request) => ({ accountId: request.account }),
+    allowedUpstreamOrigins: [new URL(upstream.baseUrl).origin],
+    allowCompose: () => {
+      composeGateAsked += 1;
+      return false;
+    },
+    openapi: { resolveHeaders: ({ identity }) => ({ "x-account": String(identity.accountId) }) },
+  });
+  try {
+    await server.publishReviewedCatalog({ catalog: catalog(), bindings, baseUrl: upstream.baseUrl });
+    const result = await server.readForModel({
+      catalogId: "consent",
+      capabilityId: "cookies.list",
+      request: { account: "acct1" },
+    });
+    assert.equal(result.ok, false);
+    assert.equal(result.code, "TOO_MANY");
+    assert.deepEqual(upstream.fetched, []);
+    assert.equal(composeGateAsked, 0, "allowCompose bounds compose's model spend; a read makes no model call");
   } finally {
     await upstream.close();
   }

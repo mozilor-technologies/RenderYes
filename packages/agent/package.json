@@ -1,6 +1,6 @@
 {
   "name": "@renderyes/agent",
-  "version": "0.4.1",
+  "version": "0.5.0",
   "description": "A conversation agent that uses RenderYes views as its tools.",
   "license": "MIT",
   "publishConfig": {

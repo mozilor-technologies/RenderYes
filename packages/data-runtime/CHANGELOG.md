@@ -1,5 +1,13 @@
 # @renderyes/data-runtime
 
+## 0.5.0
+
+### Patch Changes
+
+- Updated dependencies [0285e20]
+  - @renderyes/capability-catalog@0.5.0
+  - @renderyes/core@0.5.0
+
 ## 0.4.1
 
 ### Patch Changes

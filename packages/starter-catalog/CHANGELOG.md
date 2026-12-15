@@ -1,5 +1,13 @@
 # @renderyes/starter-catalog
 
+## 0.5.0
+
+### Patch Changes
+
+- Updated dependencies [b470b66]
+  - @renderyes/react@0.5.0
+  - @renderyes/site-sdk@0.5.0
+
 ## 0.4.1
 
 ### Patch Changes

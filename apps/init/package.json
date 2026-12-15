@@ -1,6 +1,6 @@
 {
   "name": "@renderyes/init",
-  "version": "0.4.1",
+  "version": "0.5.0",
   "description": "Set up and diagnose a RenderYes integration. Run with npx; never install as a dependency.",
   "license": "MIT",
   "publishConfig": {

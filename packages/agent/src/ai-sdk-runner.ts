@@ -86,8 +86,18 @@ export function toModelMessages(messages: AgentMessage[]): ModelMessage[] {
       out.push({ role: "user", content });
     } else if (message.role === "event") {
       // From the host's own code, not the person, but sent as an ordinary
-      // message so it never gains the authority of the instructions.
-      const data = message.data === undefined ? "" : ` ${JSON.stringify(message.data)}`;
+      // message so it never gains the authority of the instructions. Its data
+      // can hold third-party text (a tool's output), so that can't pass for an
+      // update either: strings are cleaned before encoding, keys after.
+      const data =
+        message.data === undefined
+          ? ""
+          : ` ${unforged(
+              JSON.stringify(message.data, (_, v) =>
+                typeof v === "string" ? unforged(v, QUOTED) : v,
+              ),
+              QUOTED,
+            )}`;
       out.push({
         role: "user",
         content: `${EVENT_MARK} ${message.type}${data})`,
@@ -119,6 +129,7 @@ export function toModelMessages(messages: AgentMessage[]): ModelMessage[] {
 }
 
 const EVENT_MARK = "(Update from the system:";
-/** The person's own text, unable to pass for an update from the host's code. */
-const unforged = (text: string) =>
-  text.replace(/\(\s*update\s+from\s+the\s+system\s*:/gi, "(Message from the person:");
+const QUOTED = "(Quoted text:";
+/** Text from the person or a third party, unable to pass for an update from the host's code. */
+const unforged = (text: string, as = "(Message from the person:") =>
+  text.replace(/\(\s*update\s+from\s+the\s+system\s*:/gi, as);

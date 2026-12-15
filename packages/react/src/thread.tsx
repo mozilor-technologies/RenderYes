@@ -18,7 +18,9 @@ import { ViewSurface } from "./surface.js";
  * `replaces` another, takes that card's slot rather than adding a second,
  * and the slot keeps its React identity, so the view updates in place and a
  * panel's local state survives the revision (`useLiveSurfaces` does the
- * same below the surface).
+ * same below the surface). That holds whether the host keeps every card it
+ * was sent or folds its stream through `applyThreadEvent`, which keeps the
+ * newest card of each slot and the slot's history on it (`slotIds`).
  */
 export interface ThreadCard {
   id: string;
@@ -29,6 +31,15 @@ export interface ThreadCard {
   pinned?: boolean;
   /** The id of the card this one takes the slot of: a revised view. */
   replaces?: string;
+  /**
+   * Every id this card's slot has held, the first card's id first. Written by
+   * `applyThreadEvent`, never read from a stream: a list folded through it
+   * holds only the newest card of each slot, and without this the slot would
+   * be known by that newest id — a new React key, so the revised view would
+   * remount and lose its state. A host that keeps every card it was sent has
+   * no need to set it.
+   */
+  slotIds?: readonly string[];
 }
 
 /** One slot of the thread: the card it shows now, and every id the slot has held. */
@@ -53,9 +64,16 @@ export function placeCard(
   const index = entries.findIndex(
     (entry) =>
       entry.ids.includes(card.id) ||
-      (card.replaces !== undefined && entry.ids.includes(card.replaces)),
+      (card.replaces !== undefined && entry.ids.includes(card.replaces)) ||
+      (card.slotIds?.some((id) => entry.ids.includes(id)) ?? false),
   );
-  if (index === -1) return [...entries, { key: card.id, card, ids: [card.id] }];
+  if (index === -1) {
+    // A card that carries its slot's history opens the slot under the first
+    // id it held, not its own.
+    const held = card.slotIds?.length ? card.slotIds : [card.id];
+    const ids = held.includes(card.id) ? held : [...held, card.id];
+    return [...entries, { key: ids[0]!, card, ids }];
+  }
   const slot = entries[index]!;
   const ids = slot.ids.includes(card.id) ? slot.ids : [...slot.ids, card.id];
   const next = [...entries];
@@ -81,7 +99,16 @@ export function applyThreadEvent(
   const card = cardOf(event);
   if (!card) return cards;
   const entries = placeCard(threadEntries(cards), card);
-  return entries.map((entry) => entry.card);
+  // The list keeps one card per slot. The placed card takes its slot's
+  // history with it, so the next fold, and `useViewThread`, still know the
+  // slot by its first id. Every other card is returned as the object it was:
+  // an untouched card's `messages` reference must not change, or its surface
+  // would process them again.
+  return entries.map((entry) =>
+    entry.card === card && entry.ids.length > 1
+      ? { ...entry.card, slotIds: entry.ids }
+      : entry.card,
+  );
 }
 
 function cardOf(event: unknown): ThreadCard | undefined {

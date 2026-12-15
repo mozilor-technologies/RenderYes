@@ -8,6 +8,7 @@ import {
 import {
   Component,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -81,6 +82,12 @@ interface LiveProcessor {
   processor: MessageProcessor;
   catalog: Catalog<never>;
   listener: (action: ViewAction) => Promise<void>;
+  /** The message set the processor holds now; a different one is applied after render. */
+  applied: readonly A2uiMessage[];
+}
+
+function surfacesOf(processor: MessageProcessor): SurfaceModel<never>[] {
+  return Array.from(processor.model.surfacesMap.values()) as SurfaceModel<never>[];
 }
 
 /**
@@ -100,6 +107,13 @@ interface LiveProcessor {
  * on screen. Components a later set no longer references stay in the model,
  * unreachable from the root, until the processor goes.
  *
+ * The first set is processed while rendering, so the view is there on the
+ * first paint: nothing is subscribed to a processor that was just built. A
+ * later set is applied in a layout effect, after the render and before the
+ * paint. Applying it while rendering wrote to a model the components on
+ * screen are subscribed to, which React reports as updating one component
+ * while rendering another, and may refuse outright in a concurrent render.
+ *
  * A new catalog or listener is a new processor: both are bound at
  * construction. The listener is stable for the component's lifetime (see
  * `useActionListener`) and the provider keeps the catalog while the
@@ -118,49 +132,39 @@ export function useLiveSurfaces(
   enabled = true,
 ): LiveSurfaces {
   const live = useRef<LiveProcessor | null>(null);
+  // Processors the render below stopped using, disposed after it. Disposing
+  // one while rendering empties surfaces the components on screen are still
+  // subscribed to: the same update-during-render as a later message set.
+  const retired = useRef<MessageProcessor[]>([]);
   // Bumped when the effect below finds the processor gone while the view is
   // still mounted: React StrictMode runs mount, cleanup, mount in
   // development, and the cleanup disposed the processor the memo built. A
   // disposed surface renders nothing, with no error, which is how a card
   // vanished from a dev build while every test passed.
   const [generation, setGeneration] = useState(0);
+  // What the layout effect below last did with a later message set: bumped
+  // when it changed which surfaces exist, and the message when it failed.
+  const [revision, setRevision] = useState(0);
+  const [updateError, setUpdateError] = useState<string | null>(null);
   const result = useMemo<LiveSurfaces>(() => {
     if (!enabled || messages.length === 0) {
-      live.current?.processor.dispose();
+      if (live.current) retired.current.push(live.current.processor);
       live.current = null;
       return { surfaces: [], processError: null };
     }
     try {
       const current = live.current;
       if (current && current.catalog === catalog && current.listener === listener) {
-        const held = current.processor.model.surfacesMap;
-        const update = messages.filter((message) => {
-          const created = (message as { createSurface?: { surfaceId?: unknown } })
-            .createSurface;
-          return !(
-            created &&
-            typeof created.surfaceId === "string" &&
-            held.has(created.surfaceId)
-          );
-        });
-        current.processor.processMessages([...update]);
-        return {
-          surfaces: Array.from(
-            current.processor.model.surfacesMap.values(),
-          ) as SurfaceModel<never>[],
-          processError: null,
-        };
+        // A later set for the processor on screen: shown as it is now, and
+        // brought up to date by the layout effect.
+        return { surfaces: surfacesOf(current.processor), processError: null };
       }
-      current?.processor.dispose();
+      if (current) retired.current.push(current.processor);
+      live.current = null;
       const processor = new MessageProcessor([catalog], listener);
       processor.processMessages([...messages]);
-      live.current = { processor, catalog, listener };
-      return {
-        surfaces: Array.from(
-          processor.model.surfacesMap.values(),
-        ) as SurfaceModel<never>[],
-        processError: null,
-      };
+      live.current = { processor, catalog, listener, applied: messages };
+      return { surfaces: surfacesOf(processor), processError: null };
     } catch (cause) {
       return {
         surfaces: [],
@@ -168,19 +172,54 @@ export function useLiveSurfaces(
           cause instanceof Error ? cause.message : "Could not read the composed result.",
       };
     }
-    // `generation` is what rebuilds after a StrictMode cleanup.
+    // `generation` is what rebuilds after a StrictMode cleanup; `revision`
+    // re-reads the surfaces after an update added or removed one.
+  }, [enabled, catalog, messages, listener, generation, revision]);
+  useLayoutEffect(() => {
+    for (const processor of retired.current.splice(0)) processor.dispose();
+    const current = live.current;
+    if (!enabled || current === null || current.applied === messages) return;
+    if (current.catalog !== catalog || current.listener !== listener) return;
+    current.applied = messages;
+    const before = Array.from(current.processor.model.surfacesMap.keys()).join("\n");
+    try {
+      const held = current.processor.model.surfacesMap;
+      const update = messages.filter((message) => {
+        const created = (message as { createSurface?: { surfaceId?: unknown } })
+          .createSurface;
+        return !(
+          created &&
+          typeof created.surfaceId === "string" &&
+          held.has(created.surfaceId)
+        );
+      });
+      current.processor.processMessages([...update]);
+      setUpdateError(null);
+    } catch (cause) {
+      setUpdateError(
+        cause instanceof Error ? cause.message : "Could not read the composed result.",
+      );
+    }
+    const after = Array.from(current.processor.model.surfacesMap.keys()).join("\n");
+    if (after !== before) setRevision((value) => value + 1);
   }, [enabled, catalog, messages, listener, generation]);
   useEffect(() => {
     if (live.current === null && enabled && messages.length > 0) {
       setGeneration((current) => current + 1);
     }
     return () => {
+      for (const processor of retired.current.splice(0)) processor.dispose();
       live.current?.processor.dispose();
       live.current = null;
     };
     // Mount and unmount only; a remount after a StrictMode cleanup is what
     // the body detects.
   }, []);
+  // A later set that could not be read is reported as a first one is: the
+  // error in place of the view, until a set that reads replaces it.
+  if (updateError !== null && result.processError === null && enabled) {
+    return { surfaces: [], processError: updateError };
+  }
   return result;
 }
 

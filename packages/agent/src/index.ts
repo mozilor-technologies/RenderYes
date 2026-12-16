@@ -75,6 +75,7 @@ export {
 export {
   createMemoryLimitStore,
   type LimitEvent,
+  type ConversationLimit,
   type LimitsConfig,
   type LimitStore,
   type RequestLimit,

@@ -266,6 +266,12 @@ cancels the response body and aborts `request.signal`. A handler that keeps a
 stream open (server-sent events, such as the agent's `/listen`) is told that
 way to release its timers and subscriptions.
 
+`remoteAddressOf(request)`, also from `@renderyes/server/node`, gives the
+address of the connection a request arrived on. A client cannot set it, unlike
+a header, which makes it the thing to count by when limiting visitors who have
+not signed in. Behind a proxy it is the proxy's address; use the header your
+proxy sets there.
+
 **Write the handler, not individual routes.** Their paths are a contract with
 the client.
 

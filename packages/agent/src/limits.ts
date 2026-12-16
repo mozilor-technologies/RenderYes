@@ -20,10 +20,19 @@ export interface RequestLimit<Session> {
   windowMs?: number;
   /**
    * Who is counted. Default: the conversation owner (the visitor cookie or the
-   * account). Return an IP, say, to count signed-out visitors together.
+   * account). Return an IP, say, to count signed-out visitors together, or the
+   * same value for everyone to cap the whole agent.
    */
   key?: (session: Session, request: Request) => string | undefined;
+  /**
+   * For a rule in a list: names it in `onLimit` and keeps its count apart from
+   * the other rules'. Default: its position in the list.
+   */
+  name?: string;
 }
+
+/** A limit on turns that start a new conversation. The number has no default. */
+export type ConversationLimit<Session> = RequestLimit<Session> & { perWindow: number };
 
 export interface SpendCap {
   /** The day's budget, in whatever unit `cost` returns. */
@@ -40,7 +49,17 @@ export interface SpendCap {
 }
 
 export interface LimitsConfig<Session> {
-  requests?: RequestLimit<Session> | false;
+  /**
+   * One rule, or several: a turn is refused when any of them is over. Each
+   * rule counts every turn, including the ones another rule refuses.
+   */
+  requests?: RequestLimit<Session> | readonly RequestLimit<Session>[] | false;
+  /**
+   * Counts only the turns that start a new conversation. Off until set. The
+   * default key is the conversation owner, which a signed-out visitor renews
+   * with a fresh cookie: key it by address, or the same for everyone.
+   */
+  conversations?: ConversationLimit<Session> | readonly ConversationLimit<Session>[];
   spend?: SpendCap;
   /**
    * Open `/listen` streams allowed per conversation owner. Default 3; `false`
@@ -53,12 +72,14 @@ export interface LimitsConfig<Session> {
 }
 
 export interface LimitEvent {
-  kind: "requests" | "spend" | "listeners";
+  kind: "requests" | "conversations" | "spend" | "listeners";
   /**
-   * The counted key for `requests`; `agent` for the shared spend cap; the
-   * conversation owner for `listeners`.
+   * The counted key for `requests` and `conversations`; `agent` for the shared
+   * spend cap; the conversation owner for `listeners`.
    */
   key: string;
+  /** Which rule refused, when `requests` or `conversations` is a list. */
+  rule?: string;
   at: number;
 }
 
@@ -102,14 +123,66 @@ export function createMemoryLimitStore(options: { now?: () => number } = {}): Li
   };
 }
 
+/** One rule as it is counted. */
+interface Rule<Session> {
+  perWindow: number;
+  windowMs: number;
+  key?: RequestLimit<Session>["key"];
+  /** What the store key starts with: one counter per rule and counted key. */
+  prefix: string;
+  /** Set for a rule that came from a list. */
+  name?: string;
+}
+
+/**
+ * A single rule keeps the store key it always had (`requests:<key>`); rules in
+ * a list are told apart by name or position (`requests:<name>:<key>`).
+ */
+function rulesFrom<Session>(
+  kind: "requests" | "conversations",
+  given:
+    | RequestLimit<Session>
+    | readonly RequestLimit<Session>[]
+    | undefined,
+  defaults: { perWindow?: number },
+): Rule<Session>[] {
+  if (given === undefined) return [];
+  const listed = Array.isArray(given);
+  const list: readonly RequestLimit<Session>[] = listed
+    ? (given as readonly RequestLimit<Session>[])
+    : [given as RequestLimit<Session>];
+  const names = new Set<string>();
+  return list.map((rule, index) => {
+    const perWindow = rule.perWindow ?? defaults.perWindow;
+    const windowMs = rule.windowMs ?? 60_000;
+    if (!(perWindow !== undefined && perWindow >= 1) || !(windowMs >= 1)) {
+      throw new Error(`limits.${kind} needs a positive perWindow and windowMs`);
+    }
+    const name = listed ? (rule.name ?? String(index)) : undefined;
+    if (name !== undefined) {
+      if (!name || name.includes(":")) {
+        throw new Error(`limits.${kind}: a rule's name must not be empty or contain ":"`);
+      }
+      if (names.has(name)) {
+        throw new Error(`limits.${kind}: two rules are named "${name}"`);
+      }
+      names.add(name);
+    }
+    return {
+      perWindow,
+      windowMs,
+      ...(rule.key ? { key: rule.key } : {}),
+      prefix: name === undefined ? kind : `${kind}:${name}`,
+      ...(name === undefined ? {} : { name }),
+    };
+  });
+}
+
 /** The limits as the handler uses them. */
 export class Limits<Session> {
   private readonly store: LimitStore;
-  private readonly requests:
-    | (Required<Omit<RequestLimit<Session>, "key">> & {
-        key?: RequestLimit<Session>["key"];
-      })
-    | undefined;
+  private readonly requests: Rule<Session>[];
+  private readonly conversations: Rule<Session>[];
 
   constructor(
     private readonly config: LimitsConfig<Session> = {},
@@ -118,15 +191,9 @@ export class Limits<Session> {
     this.store = config.store ?? createMemoryLimitStore({ now });
     this.requests =
       config.requests === false
-        ? undefined
-        : {
-            perWindow: config.requests?.perWindow ?? 20,
-            windowMs: config.requests?.windowMs ?? 60_000,
-            ...(config.requests?.key ? { key: config.requests.key } : {}),
-          };
-    if (this.requests && (this.requests.perWindow < 1 || this.requests.windowMs < 1)) {
-      throw new Error("limits.requests needs a positive perWindow and windowMs");
-    }
+        ? []
+        : rulesFrom("requests", config.requests ?? {}, { perWindow: 20 });
+    this.conversations = rulesFrom("conversations", config.conversations, {});
     if (config.spend && !(config.spend.perDay > 0)) {
       throw new Error("limits.spend.perDay must be positive");
     }
@@ -164,19 +231,46 @@ export class Limits<Session> {
   }
 
   /** Counts one turn. Undefined when allowed, else seconds until the window resets. */
-  async takeRequest(
+  takeRequest(
     session: Session,
     request: Request,
     owner: string,
   ): Promise<number | undefined> {
-    if (!this.requests) return undefined;
-    const key = this.requests.key?.(session, request) ?? owner;
-    const total = await this.store.add(`requests:${key}`, 1, this.requests.windowMs);
-    if (total <= this.requests.perWindow) return undefined;
-    this.report("requests", key);
-    const windowEnd =
-      (Math.floor(this.now() / this.requests.windowMs) + 1) * this.requests.windowMs;
-    return Math.max(1, Math.ceil((windowEnd - this.now()) / 1000));
+    return this.take("requests", this.requests, session, request, owner);
+  }
+
+  /** Counts one new conversation. Undefined when allowed, else seconds to wait. */
+  takeConversation(
+    session: Session,
+    request: Request,
+    owner: string,
+  ): Promise<number | undefined> {
+    return this.take("conversations", this.conversations, session, request, owner);
+  }
+
+  /**
+   * Adds one to every rule, then refuses if any is over: a rule keeps counting
+   * what another refuses, so a flood cannot hide behind the first rule it
+   * trips. The wait is the longest among the rules that refused.
+   */
+  private async take(
+    kind: "requests" | "conversations",
+    rules: Rule<Session>[],
+    session: Session,
+    request: Request,
+    owner: string,
+  ): Promise<number | undefined> {
+    let wait: number | undefined;
+    for (const rule of rules) {
+      const key = rule.key?.(session, request) ?? owner;
+      const total = await this.store.add(`${rule.prefix}:${key}`, 1, rule.windowMs);
+      if (total <= rule.perWindow) continue;
+      this.report(kind, key, rule.name);
+      const windowEnd = (Math.floor(this.now() / rule.windowMs) + 1) * rule.windowMs;
+      const seconds = Math.max(1, Math.ceil((windowEnd - this.now()) / 1000));
+      wait = Math.max(wait ?? 0, seconds);
+    }
+    return wait;
   }
 
   /** Whether today's budget has room for another model call. */
@@ -199,9 +293,14 @@ export class Limits<Session> {
       await this.store.add("spend:agent", cost, DAY_MS);
   }
 
-  private report(kind: LimitEvent["kind"], key: string) {
+  private report(kind: LimitEvent["kind"], key: string, rule?: string) {
     try {
-      this.config.onLimit?.({ kind, key, at: this.now() });
+      this.config.onLimit?.({
+        kind,
+        key,
+        at: this.now(),
+        ...(rule === undefined ? {} : { rule }),
+      });
     } catch {
       // a broken monitor must not change the answer
     }

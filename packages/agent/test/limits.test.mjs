@@ -333,3 +333,177 @@ test("behind node:http, a tab that goes away gives its listen place back", async
     await new Promise((resolve) => server.close(resolve));
   }
 });
+
+test("several request rules count side by side: a turn is refused when any is over", async () => {
+  // A fixed clock, so the minute and the hour windows cannot roll over mid-test.
+  const store = createMemoryLimitStore({ now: () => 1_800_000_030_000 });
+  const { agent, refused } = setup({
+    rounds: many(12),
+    limits: {
+      store,
+      requests: [
+        { name: "address", perWindow: 2, key: (session) => session.ip },
+        { name: "all", perWindow: 5, windowMs: 3_600_000, key: () => "all" },
+      ],
+    },
+  });
+  // One address is stopped by its own rule, whoever it says it is.
+  assert.equal((await agent.handle(post("ana", "9.9.9.9"))).status, 200);
+  assert.equal((await agent.handle(post("ben", "9.9.9.9"))).status, 200);
+  const third = await agent.handle(post("cy", "9.9.9.9"));
+  assert.equal(third.status, 429);
+  assert.match((await third.json()).error, /Too many messages/);
+  assert.deepEqual(
+    refused.map((event) => [event.kind, event.rule, event.key]),
+    [["requests", "address", "9.9.9.9"]],
+  );
+
+  // Everyone together is stopped by the other one. The refused turn above
+  // counted there too: 3 so far, so two more fit and the sixth does not.
+  assert.equal((await agent.handle(post("dee", "1.1.1.2"))).status, 200);
+  assert.equal((await agent.handle(post("eli", "1.1.1.3"))).status, 200);
+  const sixth = await agent.handle(post("fay", "1.1.1.4"));
+  assert.equal(sixth.status, 429);
+  assert.equal(refused.at(-1).rule, "all");
+  assert.equal(refused.at(-1).key, "all");
+  // The wait is the hour rule's, not the minute's.
+  assert.ok(Number(sixth.headers.get("retry-after")) > 60);
+});
+
+test("rules in a list keep separate counts even when their keys are the same", async () => {
+  const store = createMemoryLimitStore({ now: () => 1_800_000_030_000 });
+  const { agent } = setup({
+    rounds: many(6),
+    limits: {
+      store,
+      requests: [
+        { perWindow: 3, key: () => "same" },
+        { perWindow: 3, windowMs: 3_600_000, key: () => "same" },
+      ],
+    },
+  });
+  // Shared counts would refuse the second turn (2 + 2 > 3); separate ones allow three.
+  for (let i = 0; i < 3; i++) assert.equal((await agent.handle(post())).status, 200);
+  assert.equal((await agent.handle(post())).status, 429);
+});
+
+test("the conversation limit counts only turns that start a new conversation", async () => {
+  const store = createMemoryLimitStore({ now: () => 1_800_000_030_000 });
+  const { agent, refused, model } = setup({
+    rounds: many(10),
+    limits: {
+      store,
+      requests: false,
+      conversations: { perWindow: 2, windowMs: 3_600_000, key: (session) => session.ip },
+    },
+  });
+  const say = (conversationId) =>
+    new Request("http://host/api/agent/turn", {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-user": "ana", "x-ip": "9.9.9.9" },
+      body: JSON.stringify({ text: "hi", ...(conversationId ? { conversationId } : {}) }),
+    });
+
+  const [first] = await events(await agent.handle(say()));
+  // Carrying on is not a new conversation, however often.
+  for (let i = 0; i < 4; i++) {
+    assert.equal((await agent.handle(say(first.conversationId))).status, 200);
+  }
+  assert.equal((await agent.handle(say())).status, 200, "the second new one");
+  const third = await agent.handle(say());
+  assert.equal(third.status, 429);
+  assert.match((await third.json()).error, /new conversations/);
+  assert.ok(Number(third.headers.get("retry-after")) >= 1);
+  assert.deepEqual([refused.at(-1).kind, refused.at(-1).key], ["conversations", "9.9.9.9"]);
+  assert.equal(model.calls.length, 6, "the refused one never reached the model");
+
+  // The old conversation still works, and so does another address.
+  assert.equal((await agent.handle(say(first.conversationId))).status, 200);
+  assert.equal((await agent.handle(post("ben", "8.8.8.8"))).status, 200);
+
+  // A message that is refused for itself is not a new conversation.
+  const empty = new Request("http://host/api/agent/turn", {
+    method: "POST",
+    headers: { "content-type": "application/json", "x-user": "cy", "x-ip": "7.7.7.7" },
+    body: JSON.stringify({ text: "" }),
+  });
+  const fresh = setup({
+    rounds: many(3),
+    limits: { requests: false, conversations: { perWindow: 1, key: (session) => session.ip } },
+  });
+  assert.equal((await fresh.agent.handle(empty)).status, 400);
+  assert.equal((await fresh.agent.handle(post("cy", "7.7.7.7"))).status, 200);
+});
+
+test("without a conversation limit new conversations are not counted, and bad rules are refused at start", async () => {
+  const { agent } = setup({ rounds: many(8), limits: { requests: false } });
+  for (let i = 0; i < 8; i++) assert.equal((await agent.handle(post())).status, 200);
+
+  assert.throws(
+    () => setup({ rounds: [], limits: { conversations: {} } }),
+    /limits\.conversations needs a positive perWindow/,
+  );
+  assert.throws(
+    () => setup({ rounds: [], limits: { requests: [{ perWindow: 1 }, { perWindow: 0 }] } }),
+    /positive/,
+  );
+  assert.throws(
+    () =>
+      setup({
+        rounds: [],
+        limits: { requests: [{ name: "a", perWindow: 1 }, { name: "a", perWindow: 2 }] },
+      }),
+    /two rules are named "a"/,
+  );
+  assert.throws(
+    () => setup({ rounds: [], limits: { requests: [{ name: "a:b", perWindow: 1 }] } }),
+    /name/,
+  );
+  // An empty list is no rule at all, like `false`.
+  const none = setup({ rounds: many(25), limits: { requests: [] } });
+  for (let i = 0; i < 25; i++) assert.equal((await none.agent.handle(post())).status, 200);
+});
+
+test("behind node:http, a rule can count by the connection's address", async () => {
+  const { createServer, request: httpRequest } = await import("node:http");
+  const { remoteAddressOf, toNodeHandler } = await import("@renderyes/server/node");
+  const { agent, refused } = setup({
+    rounds: many(3),
+    limits: {
+      requests: { perWindow: 1, key: (_session, request) => remoteAddressOf(request) },
+    },
+  });
+  const server = createServer(toNodeHandler((request) => agent.handle(request)));
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const send = (user) =>
+    new Promise((resolve, reject) => {
+      const req = httpRequest(
+        {
+          host: "127.0.0.1",
+          port: server.address().port,
+          path: "/api/agent/turn",
+          method: "POST",
+          // A visitor can put anything here; the count must not follow it.
+          headers: {
+            "content-type": "application/json",
+            "x-user": user,
+            "x-forwarded-for": `198.51.100.${user.length}`,
+          },
+        },
+        (res) => {
+          res.resume();
+          res.on("end", () => resolve(res.statusCode));
+        },
+      );
+      req.on("error", reject);
+      req.end(JSON.stringify({ text: "hi" }));
+    });
+  try {
+    assert.equal(await send("ana"), 200);
+    assert.equal(await send("benedict"), 429, "another name from the same address");
+    assert.match(refused.at(-1).key, /127\.0\.0\.1|::1/);
+  } finally {
+    server.closeAllConnections?.();
+    await new Promise((resolve) => server.close(resolve));
+  }
+});

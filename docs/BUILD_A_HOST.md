@@ -261,6 +261,11 @@ framework adapters that expose raw Node request and response objects. A
 Node-runtime framework that accepts web `Request` and `Response` objects can
 forward its supported methods to the handler directly.
 
+When a client disconnects before the response has finished, `toNodeHandler`
+cancels the response body and aborts `request.signal`. A handler that keeps a
+stream open (server-sent events, such as the agent's `/listen`) is told that
+way to release its timers and subscriptions.
+
 **Write the handler, not individual routes.** Their paths are a contract with
 the client.
 

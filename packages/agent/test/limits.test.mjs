@@ -206,3 +206,130 @@ test("counts can live in a shared store, and bad settings are refused at start",
     /positive/,
   );
 });
+
+test("open listen streams are capped per owner, and closing one gives its place back", async () => {
+  const { agent, refused } = setup({ rounds: many(2), limits: {} });
+  const [started] = await events(await agent.handle(post()));
+  const listen = () =>
+    agent.handle(
+      new Request(`http://host/api/agent/listen?id=${started.conversationId}`, {
+        headers: { "x-user": "ana" },
+      }),
+    );
+  const open = async () => {
+    const response = await listen();
+    assert.equal(response.status, 200);
+    const reader = response.body.getReader();
+    await reader.read(); // ": listening"
+    return reader;
+  };
+
+  const tabs = [await open(), await open(), await open()];
+  const fourth = await listen();
+  assert.equal(fourth.status, 429, "three by default");
+  assert.match((await fourth.json()).error, /open connections/i);
+  assert.equal(refused.at(-1).kind, "listeners");
+
+  await tabs[0].cancel();
+  await tabs[0].cancel(); // a second cancel must not give back a second place
+  const fifth = await open();
+  assert.equal((await listen()).status, 429, "one closed, one opened: full again");
+
+  // Another person's streams are their own count.
+  const [theirs] = await events(await agent.handle(post("ben")));
+  const other = await agent.handle(
+    new Request(`http://host/api/agent/listen?id=${theirs.conversationId}`, {
+      headers: { "x-user": "ben" },
+    }),
+  );
+  assert.equal(other.status, 200);
+  await other.body.cancel();
+  for (const tab of [tabs[1], tabs[2], fifth]) await tab.cancel();
+
+  // A stream refused for another reason takes no place.
+  const missing = setup({ rounds: many(1), limits: { listeners: 1 } });
+  const [mine] = await events(await missing.agent.handle(post()));
+  const none = await missing.agent.handle(
+    new Request("http://host/api/agent/listen?id=00000000-0000-4000-8000-000000000000", {
+      headers: { "x-user": "ana" },
+    }),
+  );
+  assert.equal(none.status, 404);
+  const only = await missing.agent.handle(
+    new Request(`http://host/api/agent/listen?id=${mine.conversationId}`, {
+      headers: { "x-user": "ana" },
+    }),
+  );
+  assert.equal(only.status, 200, "the 404 above held nothing");
+  await only.body.cancel();
+
+  const uncapped = setup({ rounds: many(1), limits: { listeners: false } });
+  const [free] = await events(await uncapped.agent.handle(post()));
+  const held = [];
+  for (let i = 0; i < 6; i++) {
+    const response = await uncapped.agent.handle(
+      new Request(`http://host/api/agent/listen?id=${free.conversationId}`, {
+        headers: { "x-user": "ana" },
+      }),
+    );
+    assert.equal(response.status, 200);
+    held.push(response);
+  }
+  for (const response of held) await response.body.cancel();
+
+  for (const listeners of [0, 1.5, -1]) {
+    assert.throws(() => setup({ rounds: [], limits: { listeners } }), /listeners/);
+  }
+});
+
+test("behind node:http, a tab that goes away gives its listen place back", async () => {
+  const { createServer, request: httpRequest } = await import("node:http");
+  const { toNodeHandler } = await import("@renderyes/server/node");
+  // The per-minute limit is off so the retries below are counted by the listen cap alone.
+  const { agent } = setup({ rounds: many(1), limits: { listeners: 1, requests: false } });
+  const [started] = await events(await agent.handle(post()));
+
+  const server = createServer(toNodeHandler((request) => agent.handle(request)));
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const listen = () =>
+    new Promise((resolve, reject) => {
+      const req = httpRequest(
+        {
+          host: "127.0.0.1",
+          port: server.address().port,
+          path: `/api/agent/listen?id=${started.conversationId}`,
+          headers: { "x-user": "ana" },
+        },
+        (res) => {
+          if (res.statusCode !== 200) {
+            res.resume();
+            return resolve({ status: res.statusCode, req });
+          }
+          res.once("data", () => resolve({ status: 200, req }));
+        },
+      );
+      req.on("error", reject);
+      req.end();
+    });
+
+  try {
+    const tab = await listen();
+    assert.equal(tab.status, 200);
+    assert.equal((await listen()).status, 429, "the one place is taken");
+
+    // The visitor closes the tab: no request is sent, the connection just ends.
+    tab.req.destroy();
+    const deadline = Date.now() + 2_000;
+    let next;
+    for (;;) {
+      next = await listen();
+      if (next.status === 200 || Date.now() > deadline) break;
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    assert.equal(next.status, 200, "the place came back once the connection closed");
+    next.req.destroy();
+  } finally {
+    server.closeAllConnections?.();
+    await new Promise((resolve) => server.close(resolve));
+  }
+});

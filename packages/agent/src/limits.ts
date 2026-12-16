@@ -7,6 +7,8 @@
  * - The spend cap is checked before every model call, so a turn already in
  *   progress stops at its next call rather than finishing over budget. Off until
  *   set, because there is no honest default price.
+ * - Open `/listen` streams are capped per conversation owner (3 by default),
+ *   because each one holds a timer and a subscription for as long as it is open.
  *
  * Counts live in a `LimitStore`. The default is in memory and per process.
  */
@@ -40,14 +42,22 @@ export interface SpendCap {
 export interface LimitsConfig<Session> {
   requests?: RequestLimit<Session> | false;
   spend?: SpendCap;
+  /**
+   * Open `/listen` streams allowed per conversation owner. Default 3; `false`
+   * for no cap. Counted in this process, since a stream is open on one process.
+   */
+  listeners?: number | false;
   store?: LimitStore;
   /** Told about every refusal, for watching abuse and budgets. */
   onLimit?: (event: LimitEvent) => void;
 }
 
 export interface LimitEvent {
-  kind: "requests" | "spend";
-  /** The counted key for `requests`; `agent` for the shared spend cap. */
+  kind: "requests" | "spend" | "listeners";
+  /**
+   * The counted key for `requests`; `agent` for the shared spend cap; the
+   * conversation owner for `listeners`.
+   */
   key: string;
   at: number;
 }
@@ -120,6 +130,37 @@ export class Limits<Session> {
     if (config.spend && !(config.spend.perDay > 0)) {
       throw new Error("limits.spend.perDay must be positive");
     }
+    this.maxListeners = config.listeners === false ? undefined : (config.listeners ?? 3);
+    if (
+      this.maxListeners !== undefined &&
+      !(Number.isInteger(this.maxListeners) && this.maxListeners >= 1)
+    ) {
+      throw new Error("limits.listeners must be a whole number of 1 or more, or false");
+    }
+  }
+
+  private readonly maxListeners: number | undefined;
+  private readonly listening = new Map<string, number>();
+
+  /**
+   * Takes one of the owner's `/listen` places. Returns what gives it back
+   * (safe to call more than once), or undefined when the owner has none left.
+   */
+  openListener(owner: string): (() => void) | undefined {
+    const open = this.listening.get(owner) ?? 0;
+    if (this.maxListeners !== undefined && open >= this.maxListeners) {
+      this.report("listeners", owner);
+      return undefined;
+    }
+    this.listening.set(owner, open + 1);
+    let held = true;
+    return () => {
+      if (!held) return;
+      held = false;
+      const left = (this.listening.get(owner) ?? 1) - 1;
+      if (left > 0) this.listening.set(owner, left);
+      else this.listening.delete(owner);
+    };
   }
 
   /** Counts one turn. Undefined when allowed, else seconds until the window resets. */

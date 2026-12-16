@@ -813,6 +813,15 @@ export function createAgent<Session>(config: AgentConfig<Session>): Agent<Sessio
     if (!(await store.load(id, who.key))) {
       return json(404, { ok: false, error: "Conversation not found." });
     }
+    // The per-minute limit above counts a stream once, when it opens. This
+    // counts the ones still open, which is what holds timers and subscriptions.
+    const release = limits.openListener(who.key);
+    if (!release) {
+      return json(429, {
+        ok: false,
+        error: "Too many open connections. Close another tab and try again.",
+      });
+    }
     const encoder = new TextEncoder();
     let unsubscribe: (() => void) | undefined;
     let ping: ReturnType<typeof setInterval> | undefined;
@@ -820,6 +829,7 @@ export function createAgent<Session>(config: AgentConfig<Session>): Agent<Sessio
       unsubscribe?.();
       unsubscribe = undefined;
       if (ping) clearInterval(ping);
+      release();
     };
     const stream = new ReadableStream<Uint8Array>({
       start(controller) {

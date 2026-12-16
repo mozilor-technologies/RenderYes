@@ -231,6 +231,7 @@ route. Refused (`busy`) while one of the visitor's turns is running.
 limits: {
   requests: { perWindow: 20, windowMs: 60_000, key: (session, request) => id }, // or false
   spend: { perDay: 2_000_000, cost: ({ inputTokens, outputTokens, modelId }) => n },
+  listeners: 3, // open /listen streams per conversation owner; or false
   onLimit: (event) => watch(event),
 }
 ```
@@ -239,6 +240,14 @@ The request limit is on by default (20 messages a minute per conversation
 owner) and refuses with 429 and `Retry-After`. The spend cap is off until set;
 it is checked before every model call and is shared by the whole agent.
 `cost` defaults to input plus output tokens.
+
+Each conversation owner may hold three `/listen` streams open at once; a fourth
+is refused with 429 until one closes. A stream is counted once by the request
+limit when it opens, so without this they could add up over time. The count is
+per process. A stream's place is given back when the stream is cancelled, which
+on Node needs `toNodeHandler` from a `@renderyes/server` newer than 0.5.0:
+up to that version it never told a handler that the client had gone, so a closed
+tab kept its stream, timer and subscription until the process ended.
 
 Before a site goes public, set `spend`, and key `requests` by IP for visitors
 who have not signed in. Until sign-in the conversation owner is a cookie the

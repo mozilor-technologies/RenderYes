@@ -923,6 +923,28 @@ capability.policy.modelReadable = { maximumRows: 50, maximumCharacters: 12_000 }
 dataType.fields.visitorIp = { label: "Visitor IP", semanticType: "text", sensitive: true };
 ```
 
+An OpenAPI review sets both without code. In the review app, each operation has
+a **Let the AI read this data** switch, off until the reviewer turns it on, and
+a **Sensitive** checkbox on every approved field. Fields whose name or format
+looks personal or secret (an email, a phone number, an IP address, a token) are
+ticked to begin with. The same decision in the decisions file:
+
+```json
+{
+  "capabilityId": "cookies.list",
+  "approvedVisitorParameters": [],
+  "approvedOutputFields": ["name", "category", "duration", "visitorIp"],
+  "sensitiveFields": ["visitorIp"],
+  "policy": { "authentication": "session", "modelReadable": { "maximumRows": 50 } }
+}
+```
+
+`sensitiveFields` must name approved output fields. The inventory marks each
+field it would suggest with `suggestSensitive`, and compiling a model-readable
+operation that leaves one unmarked adds a warning to `issues`; it does not block,
+because the pattern is a guess and the decision is the reviewer's. A data type
+shared by several operations treats a field as sensitive if any of them says so.
+
 Then, server-side — an agent, or your own explain step — read a request's rows
 for the signed-in visitor and hand them to your model:
 
@@ -1461,10 +1483,12 @@ Six limits, all overridable:
   step for approving actions are not built.
 - **Model-readable data.** A model may read a `modelReadable` capability's
   declared, non-sensitive fields for the signed-in visitor, capped
-  (§4 "Letting a model read the user's own data"). The runtime does not make
-  the explanation's model call itself, and the OpenAPI review does not yet
-  suggest `sensitive` for a field or set `modelReadable` from the decisions
-  file: set both on the compiled catalog before publishing.
+  (§4 "Letting a model read the user's own data"). The OpenAPI review sets
+  `modelReadable` and `sensitiveFields` from the decisions file, with a switch
+  and a checkbox in the review app, and suggests `sensitive` for fields that
+  look personal. The runtime does not make the explanation's model call itself,
+  and the GraphQL review has no such switch yet: set both on the compiled
+  catalog there.
 - **Multi-tenant catalog namespaces.** `createCapabilityCatalogStore` and
   `createSiteCatalogStore` are in-memory because a published capability holds a
   live executor closure. Durability is

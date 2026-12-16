@@ -21,7 +21,7 @@ import type { IncomingMessage, ServerResponse } from "node:http";
  * and is safe here because nothing downstream authenticates or redirects on
  * the basis of it; the handler reads only `pathname` and `searchParams`.
  */
-function toFetchRequest(request: IncomingMessage): Request {
+function toFetchRequest(request: IncomingMessage, signal: AbortSignal): Request {
   const host = request.headers.host ?? "localhost";
   const scheme = "encrypted" in request.socket && request.socket.encrypted ? "https" : "http";
   const url = new URL(request.url ?? "/", `${scheme}://${host}`);
@@ -44,6 +44,9 @@ function toFetchRequest(request: IncomingMessage): Request {
   return new Request(url, {
     method,
     headers,
+    // Aborted when the client goes away before the response has finished, so a
+    // handler holding a long stream open (server-sent events) can stop.
+    signal,
     ...(hasBody
       ? {
           // Streamed rather than buffered, so the handler's own size cap can
@@ -79,14 +82,37 @@ function toFetchRequest(request: IncomingMessage): Request {
  * `express.json()`) will hang: the stream this reads from is empty by then, so
  * the handler sees no body. Mount this *before* any body parser, or scope the
  * parser to other paths.
+ *
+ * When the client disconnects before the response has finished, the response
+ * body is cancelled and `request.signal` aborts. Without that, a stream that
+ * never ends on its own (a server-sent event feed) was read for the life of
+ * the process: its timers and subscriptions were never released, one more for
+ * every tab that had ever been closed.
  */
 export function toNodeHandler(
   handler: (request: Request) => Promise<Response>,
 ): (request: IncomingMessage, response: ServerResponse) => void {
   return (request, response) => {
+    const gone = new AbortController();
+    let finished = false;
+    let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
+    // "close" also follows a normal end; only a close before that is the client leaving.
+    response.on("close", () => {
+      if (finished) return;
+      gone.abort();
+      // Resolves the pending read below with `done`, and runs the stream's own `cancel`.
+      void reader?.cancel().catch(() => {});
+    });
+
     void (async () => {
       try {
-        const fetchResponse = await handler(toFetchRequest(request));
+        const fetchResponse = await handler(toFetchRequest(request, gone.signal));
+        if (gone.signal.aborted) {
+          // The client left while the handler was still working: nothing to send,
+          // and a body nobody will read must be released, not left open.
+          void fetchResponse.body?.cancel().catch(() => {});
+          return;
+        }
 
         const headers: Record<string, string | string[]> = {};
         fetchResponse.headers.forEach((value, key) => {
@@ -100,15 +126,21 @@ export function toNodeHandler(
 
         response.writeHead(fetchResponse.status, headers);
         if (fetchResponse.body) {
-          const reader = fetchResponse.body.getReader();
+          reader = fetchResponse.body.getReader();
+          // The client may have left between the check above and here.
+          if (gone.signal.aborted) void reader.cancel().catch(() => {});
           for (;;) {
             const { done, value } = await reader.read();
-            if (done) break;
+            if (done || gone.signal.aborted) break;
             response.write(value);
           }
         }
+        finished = true;
         response.end();
       } catch (error) {
+        // A handler that stopped because the client left has not failed, and
+        // there is no one to answer.
+        if (gone.signal.aborted) return;
         // Reaching here means the handler itself threw, which it is written not
         // to — every expected failure already becomes a Response. So this is a
         // real fault, and the body says nothing about it.

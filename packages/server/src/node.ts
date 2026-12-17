@@ -6,6 +6,6 @@
  * fail to build or silently pull Node's ambient globals into their type
  * checking.
  */
-export { toNodeHandler } from "./http-node.js";
+export { remoteAddressOf, toNodeHandler } from "./http-node.js";
 export { createFileCatalogStore } from "./catalogs-fs.js";
 export { createFileViewStore } from "./views-fs.js";

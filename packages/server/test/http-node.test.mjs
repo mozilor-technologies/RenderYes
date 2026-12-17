@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { createServer, request as httpRequest } from "node:http";
 import test from "node:test";
 
-import { toNodeHandler } from "../dist/node.js";
+import { remoteAddressOf, toNodeHandler } from "../dist/node.js";
 
 /** Starts a node:http server on a free port for one handler. */
 async function serve(handler) {
@@ -169,6 +169,43 @@ test("a handler that stops because the client left is not reported as a failure"
     assert.equal(errors, 0);
   } finally {
     console.error = realError;
+    await close();
+  }
+});
+
+test("remoteAddressOf gives the connection's address, which no header can set", async () => {
+  const seen = [];
+  const { port, close } = await serve(async (request) => {
+    seen.push({
+      address: remoteAddressOf(request),
+      copy: remoteAddressOf(new Request(request.url)),
+      header: request.headers.get("x-forwarded-for"),
+    });
+    return new Response("ok");
+  });
+  try {
+    await new Promise((resolve, reject) => {
+      httpRequest(
+        {
+          host: "127.0.0.1",
+          port,
+          path: "/",
+          headers: { "x-forwarded-for": "203.0.113.9" },
+        },
+        (res) => {
+          res.resume();
+          res.on("end", resolve);
+        },
+      )
+        .on("error", reject)
+        .end();
+    });
+    assert.equal(seen.length, 1);
+    assert.match(seen[0].address, /^(127\.0\.0\.1|::ffff:127\.0\.0\.1|::1)$/);
+    assert.equal(seen[0].header, "203.0.113.9", "the header is passed on, and is not the address");
+    assert.equal(seen[0].copy, undefined, "a Request the adapter did not build has none");
+    assert.equal(remoteAddressOf(new Request("http://host/")), undefined);
+  } finally {
     await close();
   }
 });

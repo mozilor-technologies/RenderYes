@@ -406,10 +406,14 @@ export function createAgent<Session>(config: AgentConfig<Session>): Agent<Sessio
     // Counted before anything else is read, so a flood of bad requests is limited too.
     const retryAfter = await limits.takeRequest(who.session, request, who.key);
     if (retryAfter === undefined) return who;
+    return tooMany("messages", retryAfter);
+  }
+
+  function tooMany(what: string, retryAfter: number): Response {
     return new Response(
       JSON.stringify({
         ok: false,
-        error: `Too many messages. Please try again in ${retryAfter} seconds.`,
+        error: `Too many ${what}. Please try again in ${retryAfter} seconds.`,
       }),
       {
         status: 429,
@@ -451,6 +455,12 @@ export function createAgent<Session>(config: AgentConfig<Session>): Agent<Sessio
       return json(400, { ok: false, error: "That page description is not valid." });
     }
 
+    if (conversationId === undefined) {
+      // Counted only once the message itself is acceptable, so a bad request
+      // is not a new conversation. It was already counted as a request above.
+      const wait = await limits.takeConversation(who.session, request, who.key);
+      if (wait !== undefined) return tooMany("new conversations", wait);
+    }
     const conversation =
       conversationId === undefined
         ? await store.create(who.key)

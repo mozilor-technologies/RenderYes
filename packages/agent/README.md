@@ -249,9 +249,37 @@ on Node needs `toNodeHandler` from a `@renderyes/server` newer than 0.5.0:
 up to that version it never told a handler that the client had gone, so a closed
 tab kept its stream, timer and subscription until the process ended.
 
-Before a site goes public, set `spend`, and key `requests` by IP for visitors
-who have not signed in. Until sign-in the conversation owner is a cookie the
-visitor holds, so a fresh cookie starts a fresh count.
+`requests` also takes a list of rules. Every rule counts every turn, and a turn
+is refused when any rule is over; `onLimit` says which by its `name`:
+
+```ts
+import { remoteAddressOf } from "@renderyes/server/node";
+
+limits: {
+  requests: [
+    // one address, whoever it says it is
+    { name: "address", perWindow: 20, key: (session, request) => remoteAddressOf(request) },
+    // everyone together
+    { name: "all", perWindow: 2_000, windowMs: 3_600_000, key: () => "all" },
+  ],
+  // turns that start a new conversation, and only those
+  conversations: { perWindow: 5, windowMs: 3_600_000, key: (session, request) => remoteAddressOf(request) },
+}
+```
+
+`conversations` is off until set and has no default number. It counts a turn
+only when that turn starts a new conversation, so carrying on an existing one is
+never held back by it. It takes one rule or a list, like `requests`.
+
+Before a site goes public, set `spend`, and count signed-out visitors by
+something they cannot change. Until sign-in the conversation owner is a cookie
+the visitor holds, so a fresh cookie starts a fresh count, for `requests` and
+for `conversations` alike. `remoteAddressOf(request)` is the address of the
+connection itself, for a request that came through `toNodeHandler`. Behind a
+proxy or load balancer that address is the proxy's: count by the header your
+proxy sets instead, and only when the connection comes from that proxy. A
+`key` that returns the same value for everyone makes the rule a cap on the
+whole agent.
 
 ## Records
 

@@ -21,6 +21,24 @@ import type { IncomingMessage, ServerResponse } from "node:http";
  * and is safe here because nothing downstream authenticates or redirects on
  * the basis of it; the handler reads only `pathname` and `searchParams`.
  */
+/** The connection's address for each `Request` this adapter built. */
+const remoteAddresses = new WeakMap<Request, string>();
+
+/**
+ * The network address of the connection a `Request` arrived on, for requests
+ * that came through `toNodeHandler`. Undefined for any other `Request`,
+ * including a copy made with `new Request(request)`.
+ *
+ * This is the address of whatever connected to this process. Behind a proxy
+ * or load balancer that is the proxy, and the visitor's address is in the
+ * header the proxy sets: read that header instead, and only when the
+ * connection itself comes from a proxy you trust. Unlike a header, this value
+ * cannot be set by the client.
+ */
+export function remoteAddressOf(request: Request): string | undefined {
+  return remoteAddresses.get(request);
+}
+
 function toFetchRequest(request: IncomingMessage, signal: AbortSignal): Request {
   const host = request.headers.host ?? "localhost";
   const scheme = "encrypted" in request.socket && request.socket.encrypted ? "https" : "http";
@@ -41,7 +59,7 @@ function toFetchRequest(request: IncomingMessage, signal: AbortSignal): Request 
   const method = request.method ?? "GET";
   const hasBody = method !== "GET" && method !== "HEAD";
 
-  return new Request(url, {
+  const built = new Request(url, {
     method,
     headers,
     // Aborted when the client goes away before the response has finished, so a
@@ -68,6 +86,8 @@ function toFetchRequest(request: IncomingMessage, signal: AbortSignal): Request 
         }
       : {}),
   } as RequestInit);
+  if (request.socket.remoteAddress) remoteAddresses.set(built, request.socket.remoteAddress);
+  return built;
 }
 
 /**

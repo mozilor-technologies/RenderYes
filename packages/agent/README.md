@@ -68,7 +68,7 @@ const createAccount = {
     required: ["email"],
     properties: { email: { type: "string" } },
   },
-  confirm: (input) => `Create an account for ${input.email}?`,
+  confirm: (input, session) => `Create an account for ${input.email}?`,
   run: (input, context) => createAccountFor(context.session, input),
 };
 
@@ -85,7 +85,9 @@ card `confirmCard` draws, from your own components, and the model is told it
 waits. The card's button posts `{ conversationId, confirmationId, answer }` to
 `POST /confirm`; `yes` marks the request answered, runs the tool
 with the input the model asked with (nothing in the press can change it), then
-the agent replies with the outcome. The reply streams from the press, so the
+the agent replies with the outcome. `confirm(input, session)` writes the card's
+question and may return a promise, so it can look up a price or a date for the
+person. The reply streams from the press, so the
 page sees `TOOL_CALL_START` at once and `TOOL_CALL_END` when the tool is done.
 On either answer `confirmCard` is called again with `closed: { answer }`, and
 that card is sent with the same id, so the thread shows the answered card where
@@ -108,14 +110,33 @@ not resolve gets 401.
 | ------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `POST /turn`                    | `{ text, conversationId?, page? }` as JSON. Streams the turn as server-sent events. Starts a conversation when `conversationId` is absent. A second turn while one runs gets 409. |
 | `POST /confirm`                 | `{ conversationId, confirmationId, answer: "yes" \| "no" }` as JSON, from a confirm card. Streams the agent's reply. 404 unknown, 409 answered or replaced, 410 lapsed.           |
+| `POST /stop`                    | `{ conversationId }` as JSON. Stops the running reply: `{ stopped: true }`, or `false` when nothing was running.                                                                  |
 | `GET /conversation?id=`         | The visible thread (messages and cards, never tool calls), whether a turn is running, and in mission mode where the steps stand.                                                  |
 | `GET /listen?id=`               | Server-sent events for turns started elsewhere: another tab, or `wake`.                                                                                                           |
 | `GET /admin/conversations`      | Owner only, with `requireAdmin`. Paged list; filter by `since`, `until`, `outcome`.                                                                                               |
 | `GET /admin/conversations/{id}` | Owner only. The whole conversation with every turn record.                                                                                                                        |
 
-Text is 1 to 2,000 characters; `page` (where the visitor is, in your words) up
-to 500. `POST /turn` and `POST /confirm` must be `application/json`, so another site's form cannot
-post as the visitor.
+Text is 1 to 2,000 characters (`maxMessageLength` to change it); `page` (where
+the visitor is, in your words) up to 500. `POST /turn`, `POST /confirm` and
+`POST /stop` must be `application/json`, so another site's form cannot post as
+the visitor.
+
+**Stop.** A stop ends the model's reply where it is: the words already sent are
+kept as the reply, the turn ends with `RUN_FINISHED` and `stopped: true`, its
+record's outcome is `stopped`, and the conversation is free for the next
+message. A tool already running finishes, since it may be changing something;
+no new tool starts. A stop reaches turns running in the same process, so with
+several processes send a conversation's requests to one; a stop that cannot
+reach its turn gets 409.
+
+**Reading a message first.** `beforeTurn({ text, page?, conversationId?,
+session, request })` sees each message before it is stored or reaches the
+model, for something the model must not see, such as a one-time code. Return
+nothing to carry on, `{ text }` to carry on with other text, `{ event: { type,
+data? } }` to run the turn on your own event instead (as `wake` does), or `{
+response }` to answer the request yourself. With `event` or `response` the
+message is never stored. A `conversationId` it sees is already checked to be
+the person's own.
 
 ## The stream
 
@@ -128,9 +149,9 @@ stream. `readAgentEvents(buffer)` parses it.
 | `TEXT_MESSAGE_START` / `_CONTENT` / `_END` | `messageId`, and `delta` on content                                                 |
 | `TOOL_CALL_START` / `_END`                 | `toolCallId`, `toolName`, and `ok`, `durationMs` on end. Never the input or result. |
 | `CARD`                                     | `card: { id, surfaceId, messages, pinned, replaces? }`                              |
-| `MISSION_PROGRESS`                         | `progress: { active, steps: [{ id, label, status }], current?, complete }`          |
+| `MISSION_PROGRESS`                         | `progress: { active, steps: [{ id, label, status, filled? }], current?, complete }` |
 | `RUN_ERROR`                                | `kind`: `model`, `timeout`, `limit` or `failed`; `reason` to show                   |
-| `RUN_FINISHED`                             |                                                                                     |
+| `RUN_FINISHED`                             | `stopped: true` when the person stopped the reply                                   |
 
 A card is one surface. `messages` is compose's output, as RenderYes renders
 it. `replaces` names the card a revised view takes the place of. A pinned card
@@ -206,6 +227,18 @@ createAgent({
   `closed: { answer }` (the option it was read as, if any), and that card takes
   the question's place, live and when restored.
 - `readFirst(text, state)` reads a message before the model does.
+- A done step's `filled` says how: `asked` when the person was asked for it
+  (a turn ended on it, or `ask` was called for it), `message` when something
+  they said filled it before it came up. "Step 2 of 7" can count only the
+  steps asked or still ahead.
+- `agent.updateState({ conversationId, session, changes })` changes what was
+  gathered outside a turn, for a press on your own card that must not go
+  through the model. It takes the conversation's lock (`busy` while a turn
+  runs), checks the change against the schema and `check` as `update_state`
+  does (`invalid`, with `problems`), saves it, and sends open `/listen` tabs
+  the pinned card and `MISSION_PROGRESS`. A question `ask` left waiting on a
+  field it sets counts as answered. The next turn sees it. Refused
+  (`finished`) once every step is done.
 - `agent.missionAllows({ session, actionId, conversationId? })` says whether
   a step-gated action may run, from the conversation the press came from when
   you pass it, else the owner's latest. Pass it to the server's
@@ -333,6 +366,7 @@ the page and the agent share an origin.
 | `maxRounds`                 | 6 model calls a turn                                                       |
 | `historyTurns`              | 20 earlier turns; tool results older than two turns are replaced by a note |
 | `turnTimeoutMs`             | 60 seconds                                                                 |
+| `maxMessageLength`          | 2,000 characters                                                           |
 | `basePath`                  | `/api/agent`                                                               |
 | `limits.requests`           | 20 a minute per owner                                                      |
 | `stuckAfterTurns` (mission) | 4 turns without progress, then the model is told to offer help             |

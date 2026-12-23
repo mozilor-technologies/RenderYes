@@ -8,6 +8,7 @@
 
 export const TURN_OUTCOMES = [
   "finished",
+  "stopped",
   "round-cap",
   "model-error",
   "timeout",

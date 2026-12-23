@@ -29,8 +29,12 @@ export {
   type Agent,
   type AgentConfig,
   type AgentMode,
+  type BeforeTurnMessage,
+  type BeforeTurnResult,
   type MissionView,
   type ThreadItem,
+  type UpdateStateInput,
+  type UpdateStateResult,
   type WakeInput,
   type WakeRefusal,
 } from "./http.js";

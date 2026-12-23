@@ -93,6 +93,8 @@ export interface MissionRecord {
   /** Turns in a row with no change of step or state. */
   quietTurns: number;
   lastStep?: string;
+  /** Steps the person was asked for: current when a turn ended, or when `ask` was called. */
+  asked?: string[];
 }
 
 export interface WaitingQuestion {
@@ -107,7 +109,16 @@ export type StepStatus = "done" | "put-off" | "open" | "locked";
 
 export interface MissionProgress {
   active: boolean;
-  steps: Array<{ id: string; label: string; status: StepStatus }>;
+  steps: Array<{
+    id: string;
+    label: string;
+    status: StepStatus;
+    /**
+     * Done steps only: `asked` when the person was asked for it, `message` when
+     * it was filled from something they said before it came up.
+     */
+    filled?: "asked" | "message";
+  }>;
   /** The step being worked on: the first open one, else the first put off. */
   current?: string;
   complete: boolean;
@@ -192,7 +203,18 @@ export function computeProgress<Session>(
         : record.putOff.includes(id)
           ? "put-off"
           : "open";
-    return { id, label: step.label, status };
+    return {
+      id,
+      label: step.label,
+      status,
+      ...(status === "done"
+        ? {
+            filled: record.asked?.includes(id)
+              ? ("asked" as const)
+              : ("message" as const),
+          }
+        : {}),
+    };
   });
   const current =
     steps.find((step) => step.status === "open")?.id ??
@@ -427,6 +449,8 @@ export class MissionTurn<Session> {
             output: { error: "A yes_no question names two answers, the yes one first." },
           };
         }
+        const current = this.progress().current;
+        if (current) this.markAsked(current);
         this.record.waiting = {
           field,
           expect: args.expect as WaitingQuestion["expect"],
@@ -513,8 +537,11 @@ export class MissionTurn<Session> {
     const moved = stepAfter !== this.record.lastStep || this.changedThisTurn;
     this.record.quietTurns =
       this.record.active && !moved && !this.finished ? this.record.quietTurns + 1 : 0;
-    if (stepAfter) this.record.lastStep = stepAfter;
-    else delete this.record.lastStep;
+    if (stepAfter) {
+      this.record.lastStep = stepAfter;
+      // The turn ended on this step, so the person was asked for it.
+      this.markAsked(stepAfter);
+    } else delete this.record.lastStep;
     return {
       ...(this.stepBefore ? { stepBefore: this.stepBefore } : {}),
       ...(stepAfter ? { stepAfter } : {}),
@@ -522,7 +549,7 @@ export class MissionTurn<Session> {
   }
 
   /** Applies a change if it passes the schema and the host's check; returns the problems. */
-  private change(changes: MissionState): string[] {
+  change(changes: MissionState): string[] {
     const next: MissionState = { ...this.record.state };
     // Assigning `__proto__` would swap the state's prototype and make fields
     // appear that no check saw.
@@ -544,6 +571,12 @@ export class MissionTurn<Session> {
     this.record.state = next;
     this.touch();
     return [];
+  }
+
+  private markAsked(stepId: string): void {
+    if (!this.record.asked?.includes(stepId)) {
+      this.record.asked = [...(this.record.asked ?? []), stepId];
+    }
   }
 
   private touch(): void {

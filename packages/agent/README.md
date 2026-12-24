@@ -141,6 +141,11 @@ response }` to answer the request yourself. With `event` or `response` the
 message is never stored. A `conversationId` it sees is already checked to be
 the person's own, and no reply is running in it: a message sent while one runs
 is refused before the hook sees it, so a code it spends always gets its turn.
+The hook runs holding the conversation's lock, so `press`, `updateState`,
+`wake` and `handOver` answer `busy` from inside it. A hook that signs the person
+in should return `{ response }`, and your route calls `handOver` and then `wake`
+once `agent.handle` has returned: `{ event }` would run the turn as the old
+owner.
 
 ## The stream
 
@@ -230,8 +235,10 @@ createAgent({
   the model gets `afterwards` and the gathered state in place of the steps.
   The person may still change what they chose (a layout, a colour), through
   `update_state` and `ask`. `MISSION_PROGRESS` reports `complete: true`, so the
-  page can put the step rail away, and it stays complete if a later change
-  undoes a step. A finished mission is never marked stuck.
+  page can put the step rail away. A change that undoes a step (a field
+  cleared, a fact that turns off) reopens that step and the mission with it:
+  its instructions and tools come back, and what was gathered is kept. A
+  finished mission is never marked stuck.
 - **Final steps.** A step lists the state `fields` it gathers; with
   `final: true`, once it is done those fields can no longer be changed by the
   model or by what the person types, during the mission or after. Your own

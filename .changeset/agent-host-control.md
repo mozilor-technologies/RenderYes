@@ -23,6 +23,6 @@ open step again, the second puts it off unless the step has
 the tools each turn ran, and a tool can report `failed: true`.
 
 Behaviour change: a finished mission no longer fixes what was gathered. The
-person may still change it, except the `fields` of steps marked `final`, and
-the mission stays complete if a later change undoes a step. Mark a step
-`final` to keep the old guarantee for it.
+person may still change it, except the `fields` of steps marked `final`. Mark
+a step `final` to keep the old guarantee for it. As before, a change that
+undoes a step reopens it.

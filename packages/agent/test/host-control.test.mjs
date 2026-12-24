@@ -467,7 +467,7 @@ test("updateState changes the mission outside a turn, checked and seen by open t
   );
 });
 
-test("updateState waits its turn, and the host may still change a finished mission", async () => {
+test("updateState waits its turn, and the host may still change a finished mission, which then reopens", async () => {
   const model = hangingRunner([[HANG]]);
   const final = {
     ...mission,
@@ -494,14 +494,15 @@ test("updateState waits its turn, and the host may still change a finished missi
     true,
   );
   // The host's own code may change a final step's field, and clearing a field
-  // does not undo a finished mission.
+  // reopens its step.
   const later = await agent.updateState({
     conversationId: id,
     session,
     changes: { plan: "team", theme: null },
   });
   assert.equal(later.ok, true);
-  assert.equal(later.progress.complete, true);
+  assert.equal(later.progress.complete, false);
+  assert.equal(later.progress.current, "theme");
   assert.equal((await store.load(id, "ana")).mission.state.plan, "team");
   // Free mode has no mission to change.
   const free = setup({});
@@ -862,4 +863,13 @@ test("beforeTurn does not run for a message sent while a reply is running", asyn
   );
   assert.equal(next.status, 200);
   await next.text();
+});
+
+test("a press without a reply marks the step it moves to as asked", async () => {
+  const { agent, id, session } = await withReviewCard();
+  const press = (changes) =>
+    agent.press({ conversationId: id, session, cardId: "review", changes });
+  assert.equal((await press({ plan: "team" })).progress.current, "theme");
+  const { progress } = await press({ theme: "dark" });
+  assert.equal(progress.steps.find((step) => step.id === "theme").filled, "asked");
 });

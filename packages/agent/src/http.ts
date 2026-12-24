@@ -1337,6 +1337,11 @@ export function createAgent<Session>(config: AgentConfig<Session>): Agent<Sessio
         // shortcut: keeps the newest 200 closed ids; an older card shows as still open.
         turn.record.closedCards = [...new Set(closed)].slice(-200);
       }
+      if (!event) {
+        // No turn follows to mark it, so the step the person now sees counts as asked.
+        const current = turn.record.active ? turn.progress().current : undefined;
+        if (current) turn.markAsked(current);
+      }
       await store.saveMission(found.id, found.owner, turn.record);
       const progress = turn.progress();
 

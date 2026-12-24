@@ -109,8 +109,6 @@ export interface MissionRecord {
   lastStep?: string;
   /** Steps the person was asked for: current when a turn ended, or when `ask` was called. */
   asked?: string[];
-  /** Set once every step was done; the mission stays complete if a later change undoes one. */
-  completed?: true;
   /** Idle nudges since the person last said or pressed something. */
   idles?: number;
   /** Cards a press closed, so a later press on them is refused. Newest last. */
@@ -141,7 +139,7 @@ export interface MissionProgress {
   }>;
   /** The step being worked on: the first open one, else the first put off. */
   current?: string;
-  /** Every step was done at some point. A later change does not undo it. */
+  /** Every step is done. A change that undoes one reopens it, and the mission with it. */
   complete: boolean;
 }
 
@@ -249,9 +247,7 @@ export function computeProgress<Session>(
     active: record.active,
     steps,
     ...(current ? { current } : {}),
-    complete:
-      record.completed === true ||
-      (steps.length > 0 && steps.every((step) => step.status === "done")),
+    complete: steps.length > 0 && steps.every((step) => step.status === "done"),
   };
 }
 
@@ -374,7 +370,6 @@ export class MissionTurn<Session> {
     readonly record: MissionRecord,
     readonly facts: MissionFacts,
   ) {
-    this.settle();
     const progress = record.active ? this.progress() : undefined;
     this.stepBefore = progress?.current;
     this.stuck =
@@ -389,7 +384,7 @@ export class MissionTurn<Session> {
 
   /**
    * Every step was done: the step tools and `put_off` close, and only fields of
-   * `final` steps are fixed. It stays finished.
+   * `final` steps are fixed. A step that comes undone reopens the mission.
    */
   get finished(): boolean {
     return this.record.active && this.progress().complete;
@@ -587,7 +582,6 @@ export class MissionTurn<Session> {
 
   /** Called once the turn is over, before the record is saved. */
   finish(): { stepBefore?: string; stepAfter?: string } {
-    this.settle();
     const stepAfter = this.record.active ? this.progress().current : undefined;
     const moved = stepAfter !== this.record.lastStep || this.changedThisTurn;
     this.record.quietTurns =
@@ -656,7 +650,8 @@ export class MissionTurn<Session> {
     this.notes.push(text);
   }
 
-  private markAsked(stepId: string): void {
+  /** The person was shown this step's question: a turn ended on it, or a press moved to it. */
+  markAsked(stepId: string): void {
     if (!this.record.asked?.includes(stepId)) {
       this.record.asked = [...(this.record.asked ?? []), stepId];
     }
@@ -665,14 +660,6 @@ export class MissionTurn<Session> {
   private touch(): void {
     this.dirty = true;
     this.changedThisTurn = true;
-    this.settle();
-  }
-
-  /** Marks the mission complete the first time every step is done. */
-  private settle(): void {
-    if (this.record.active && !this.record.completed && this.progress().complete) {
-      this.record.completed = true;
-    }
   }
 }
 

@@ -593,7 +593,7 @@ test("records carry the steps before and after, and the stuck flag after quiet t
   assert.match(model.calls.at(-1).instructions, /not moved for several turns/);
 });
 
-test("once every step is done the conversation carries on, and only final steps stay fixed", async () => {
+test("once every step is done the conversation carries on, only final steps stay fixed, and an undone step reopens", async () => {
   const { agent, model, facts, feed, store } = setup({
     mission: {
       startsActive: true,
@@ -612,9 +612,9 @@ test("once every step is done the conversation carries on, and only final steps 
       [text("Thanks, now verify your email.")],
       [call("u", "update_state", { changes: { team: "other-team" } })],
       [text("That's already set up.")],
-      [call("p", "update_state", { changes: { plan: null } })],
-      [text("Cleared.")],
       ...Array.from({ length: 3 }, () => [text("Here is your dashboard.")]),
+      [call("x", "update_state", { changes: { team: "x-team" } })],
+      [text("Let's verify your new email.")],
     ],
   });
   const first = await turn(agent, { text: "acme, free plan" });
@@ -641,17 +641,28 @@ test("once every step is done the conversation carries on, and only final steps 
   const progress = second.filter((e) => e.type === "MISSION_PROGRESS").at(-1).progress;
   assert.equal(progress.complete, true);
 
-  // A step that is not final can still change, and the mission stays complete.
-  const third = await turn(agent, { text: "undo the plan", conversationId: id });
-  assert.equal((await store.get(id)).mission.state.plan, undefined);
-  const after = third.filter((e) => e.type === "MISSION_PROGRESS").at(-1).progress;
-  assert.equal(after.complete, true);
-  assert.equal(after.steps.find((step) => step.id === "choose_plan").status, "open");
-
   for (let i = 0; i < 3; i++)
     await turn(agent, { text: "and this?", conversationId: id });
   assert.equal(feed.at(-1).stuck, undefined, "a finished mission is never stuck");
   assert.doesNotMatch(model.calls.at(-1).instructions, /not moved/);
+
+  // A fact that turns off reopens its step, with its instructions and tools;
+  // the final step is still done, so its field stays fixed.
+  facts.emailVerified = false;
+  const reopened = await turn(agent, { text: "I changed my email", conversationId: id });
+  const step = model.calls[7];
+  assert.ok(toolNames(step).includes("send_code"));
+  assert.ok(toolNames(step).includes("put_off"));
+  assert.match(step.instructions, /Ask for their email and send the code/);
+  assert.doesNotMatch(step.instructions, /all done/);
+  assert.match(
+    JSON.stringify(model.calls[8].messages.at(-1).results[0].output),
+    /team can no longer be changed/,
+  );
+  assert.equal((await store.get(id)).mission.state.team, "acme");
+  const after = reopened.filter((e) => e.type === "MISSION_PROGRESS").at(-1).progress;
+  assert.equal(after.complete, false);
+  assert.equal(after.current, "verify_email");
 });
 
 test("the restore route returns where the mission stands and the pinned card", async () => {

@@ -1,6 +1,6 @@
 {
   "name": "@renderyes/core",
-  "version": "0.5.0",
+  "version": "0.6.0",
   "description": "RenderYes plan, registry, validation, migration, and A2UI interoperability.",
   "license": "MIT",
   "publishConfig": { "access": "public" },

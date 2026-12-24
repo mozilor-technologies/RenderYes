@@ -4,6 +4,18 @@ All twelve public `@renderyes/*` packages release together at one version.
 [Changesets](https://github.com/changesets/changesets) generates per-package
 changelogs from the changeset files committed with each pull request.
 
+## 0.6.0
+
+The agent's limits can hold several rules at once, including a cap on the
+whole agent, and `limits.conversations` counts new conversations. A client that
+disconnects now ends its response: `toNodeHandler` used to keep reading a
+`/listen` or other event stream for the life of the process, one more for every
+closed tab. The agent also caps open `/listen` streams per owner
+(`limits.listeners`, 3 by default). `@renderyes/server/node` exports
+`remoteAddressOf(request)`. The OpenAPI review can decide what a model may
+read, with a switch per operation and sensitive fields, so an owner no longer
+edits the compiled catalog by hand. See each package's changelog for details.
+
 ## 0.5.0
 
 Adds `@renderyes/agent`, a twelfth package: a conversation agent that calls the

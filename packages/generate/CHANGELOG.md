@@ -1,5 +1,17 @@
 # @renderyes/generate
 
+## 0.6.0
+
+### Patch Changes
+
+- Updated dependencies [1e5f4ab]
+- Updated dependencies [b149098]
+- Updated dependencies [b9bf160]
+  - @renderyes/server@0.6.0
+  - @renderyes/capability-catalog@0.6.0
+  - @renderyes/site-sdk@0.6.0
+  - @renderyes/react@0.6.0
+
 ## 0.5.0
 
 ### Patch Changes

@@ -58,7 +58,7 @@
     "@a2ui/web_core": ">=0.17.0 <0.18.0",
     "@renderyes/core": "workspace:*",
     "@renderyes/site-sdk": "workspace:*",
-    "zod": "3.25.76"
+    "zod": "4.6.6"
   },
   "devDependencies": {
     "@testing-library/dom": "^10.4.1",

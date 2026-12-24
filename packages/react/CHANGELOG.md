@@ -1,5 +1,12 @@
 # @renderyes/react
 
+## 0.7.0
+
+### Patch Changes
+
+- @renderyes/site-sdk@0.7.0
+  - @renderyes/core@0.7.0
+
 ## 0.6.0
 
 ### Patch Changes

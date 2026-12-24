@@ -1,5 +1,14 @@
 # @renderyes/site-sdk
 
+## 0.7.0
+
+### Patch Changes
+
+- Updated dependencies [c9c5d7d]
+  - @renderyes/capability-catalog@0.7.0
+  - @renderyes/data-runtime@0.7.0
+  - @renderyes/core@0.7.0
+
 ## 0.6.0
 
 ### Patch Changes

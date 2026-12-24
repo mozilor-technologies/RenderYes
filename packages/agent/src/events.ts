@@ -48,6 +48,8 @@ export interface AgentMissionProgress {
     id: string;
     label: string;
     status: "done" | "put-off" | "open" | "locked";
+    /** Done steps only: whether the person was asked for it, or it came from a message. */
+    filled?: "asked" | "message";
   }>;
   current?: string;
   complete: boolean;
@@ -74,7 +76,8 @@ export type AgentEvent =
   | (Frame & { type: "CARD"; card: AgentCard })
   | (Frame & { type: "MISSION_PROGRESS"; progress: AgentMissionProgress })
   | (Frame & { type: "RUN_ERROR"; kind: AgentErrorKind; reason: string })
-  | (Frame & { type: "RUN_FINISHED" });
+  /** `stopped`: the person stopped the reply; what was said so far is kept. */
+  | (Frame & { type: "RUN_FINISHED"; stopped?: true });
 
 export function encodeAgentEvent(event: AgentEvent): string {
   return `event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`;

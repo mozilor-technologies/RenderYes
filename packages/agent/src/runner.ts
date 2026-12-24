@@ -34,7 +34,8 @@ export interface ToolResultRecord {
 }
 
 /** One stored message. The thread a model receives is built from these. */
-export type AgentMessage =
+/** `turnId`: the turn that saved it, for the restored thread; absent outside a turn. */
+export type AgentMessage = (
   | {
       role: "user";
       text: string;
@@ -60,7 +61,8 @@ export type AgentMessage =
       /** Cards the tools produced, kept for restoring the thread. */
       cards: AgentCard[];
       at: number;
-    };
+    }
+) & { turnId?: string };
 
 export type ModelPart =
   | { type: "text"; delta: string }

@@ -9,6 +9,12 @@
  *   the person's press on a tool's confirm card: `yes` runs the tool with the
  *   input it was asked with, then the agent replies as from `/turn`.
  *
+ * - `POST {basePath}/stop` takes `{ conversationId }` and stops its running
+ *   reply: what was said so far is kept, a tool already running finishes, and
+ *   the conversation is free for the next message.
+ * - `POST {basePath}/idle` takes `{ conversationId }` when the page sees the
+ *   person has gone quiet; mission mode with `idle` only.
+ *
  * - `GET {basePath}/listen?id=…` streams turns of that conversation as they
  *   happen, including ones the host started with `wake`, so another tab sees them.
  * - `GET {basePath}/admin/conversations` and `…/admin/conversations/{id}` give
@@ -92,6 +98,18 @@ export interface AgentConfig<Session> {
    * route. Required when any tool has `confirm`.
    */
   confirmCard?: ConfirmCard;
+  /**
+   * Reads each message before it is stored or reaches the model, for something
+   * the model must not see (a one-time code, say). Return nothing to carry on,
+   * `{ text }` to carry on with that text instead, `{ event }` to run the turn
+   * on your own event in place of the message, or `{ response }` to answer the
+   * request yourself. With `event` or `response` the message is never stored.
+   */
+  beforeTurn?: (
+    message: BeforeTurnMessage<Session>,
+  ) => BeforeTurnResult | void | Promise<BeforeTurnResult | void>;
+  /** The longest message a person may send, in characters. Default 2,000. */
+  maxMessageLength?: number;
   /** Model calls per turn. Default 6. */
   maxRounds?: number;
   /** Earlier turns the model sees. Default 20. */
@@ -135,6 +153,18 @@ export interface AgentConfig<Session> {
   channel?: EventChannel;
 }
 
+export interface BeforeTurnMessage<Session> {
+  text: string;
+  page?: string;
+  /** The person's own conversation; absent when the message starts a new one. */
+  conversationId?: string;
+  session: Session;
+  request: Request;
+}
+
+export type BeforeTurnResult =
+  { text: string } | { event: { type: string; data?: unknown } } | { response: Response };
+
 export interface AdminAccess {
   request: Request;
   action: "list" | "read";
@@ -173,7 +203,82 @@ export interface Agent<Session = unknown> {
     from: Session;
     to: Session;
   }): Promise<{ ok: true; moved: number } | { ok: false; reason: "busy" | "invalid" }>;
+  /**
+   * Mission mode: changes what was gathered outside a turn, for a press on a
+   * card of your own that must not go through the model. Takes the
+   * conversation's lock, checks the change against the schema and `check` as
+   * `update_state` does, saves it, and tells open tabs; the next turn sees it.
+   * Host code only, never a route. It may change a `final` step's fields.
+   */
+  updateState(input: UpdateStateInput<Session>): Promise<UpdateStateResult>;
+  /**
+   * Mission mode: the person's press on a card of yours. Under the
+   * conversation's lock it refuses a card that is closed or replaced, applies
+   * your changes (checked like `updateState`), writes the cards you give into
+   * the thread, and tells open tabs. With `event` the agent then replies to it,
+   * streamed in `reply`; without, nothing more runs. Host code only.
+   */
+  press(input: PressInput<Session>): Promise<PressResult>;
 }
+
+export interface PressInput<Session> {
+  conversationId: string;
+  session: Session;
+  /** The card pressed. Refused as `stale` once closed, replaced or never shown. */
+  cardId: string;
+  /**
+   * The fields that change, or a function of the current state run under the
+   * lock, so your rules read the state a turn cannot change underneath them.
+   * Absent or empty: nothing changes.
+   */
+  changes?:
+    MissionState | ((state: MissionState) => PressDecision | Promise<PressDecision>);
+  /** Written into the thread: a card with an id already there takes its place. */
+  cards?: AgentCard[];
+  /** Cards this press closes, `cardId` among them when it answers that card. */
+  closes?: string[];
+  /** The agent replies to this event after the press is saved. Absent: no reply. */
+  event?: { type: string; data?: unknown };
+  /** Passed to `facts`, `onError` and tools; a placeholder when absent. */
+  request?: Request;
+}
+
+/** What `changes` decides: the fields that change, or your refusal. */
+export type PressDecision =
+  | { changes?: MissionState }
+  | { refuse: { code: string; message: string; status?: number } };
+
+export type PressResult =
+  | {
+      ok: true;
+      progress: MissionProgress;
+      /** With `event`: the reply as server-sent events, to return from your route. */
+      reply?: Response;
+    }
+  | {
+      ok: false;
+      reason: "not-found" | "busy" | "invalid" | "stale";
+      problems?: string[];
+    }
+  | { ok: false; reason: "refused"; code: string; message: string; status?: number };
+
+export interface UpdateStateInput<Session> {
+  conversationId: string;
+  session: Session;
+  /** Only the fields that change; null clears a field. */
+  changes: MissionState;
+  /** Passed to `facts` and `onError`; a placeholder when absent. */
+  request?: Request;
+}
+
+export type UpdateStateResult =
+  | { ok: true; progress: MissionProgress }
+  | {
+      ok: false;
+      reason: "not-found" | "busy" | "invalid";
+      /** Why the change was refused, when it was checked. */
+      problems?: string[];
+    };
 
 export interface WakeInput<Session> {
   conversationId: string;
@@ -187,10 +292,20 @@ export interface WakeInput<Session> {
 
 export type WakeRefusal = { ok: false; reason: "not-found" | "busy" | "invalid" };
 
-/** One entry of the visible thread. Tool calls and their results never appear. */
-export type ThreadItem =
+/**
+ * One entry of the visible thread. Tool calls and their results never appear.
+ * `turnId` names the turn it came from, absent for what a press wrote.
+ */
+export type ThreadItem = (
   | { role: "user" | "assistant"; text: string; at: number }
-  | { role: "card"; card: AgentCard; at: number };
+  | { role: "card"; card: AgentCard; at: number }
+) & { turnId?: string };
+
+/** Per turn, on restore: the tools it ran, by name, and whether each worked. */
+export interface TurnActivity {
+  turnId: string;
+  tools: Array<{ name: string; ok: boolean }>;
+}
 
 /** Mission mode: what the restore route adds, for the step rail and the pinned card. */
 export interface MissionView {
@@ -198,14 +313,17 @@ export interface MissionView {
   pinned?: AgentCard;
 }
 
+/** The default for `maxMessageLength`. */
 export const MAX_TEXT_LENGTH = 2_000;
 const MAX_PAGE_LENGTH = 500;
 const MAX_BODY_BYTES = 64_000;
 const CONVERSATION_ID = /^[A-Za-z0-9_-]{1,64}$/;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const EVENT_TYPE = /^[A-Za-z0-9_.-]{1,64}$/;
-/** Written only by the confirm route; a host's wake cannot forge an answer. */
-const RESERVED_EVENTS = ["confirmation", "confirmation_result"];
+/** Written only by the agent itself; a host's event cannot forge one. */
+const RESERVED_EVENTS = ["confirmation", "confirmation_result", "idle", "card_pressed"];
+/** At most this many idle nudges between two things the person does. */
+const MAX_IDLES = 2;
 const LISTEN_PING_MS = 25_000;
 const DEFAULT_PAGE = 50;
 const MAX_PAGE = 200;
@@ -221,6 +339,12 @@ export function createAgent<Session>(config: AgentConfig<Session>): Agent<Sessio
   if (config.tools?.some((tool) => tool.confirm) && !config.confirmCard) {
     throw new Error("createAgent: a tool with `confirm` needs `confirmCard`");
   }
+  const maxMessageLength = config.maxMessageLength ?? MAX_TEXT_LENGTH;
+  if (!Number.isInteger(maxMessageLength) || maxMessageLength < 1) {
+    throw new Error("createAgent: maxMessageLength must be a positive whole number");
+  }
+  // Room for the longest message at four bytes a character, and the rest of the body.
+  const maxBodyBytes = Math.max(MAX_BODY_BYTES, maxMessageLength * 4 + 4_000);
   const store = config.store ?? createMemoryConversationStore();
   const prepared = prepareTools(config.tools ?? []);
   const mission = config.mission ? prepareMission(config.mission) : undefined;
@@ -232,6 +356,9 @@ export function createAgent<Session>(config: AgentConfig<Session>): Agent<Sessio
   };
   const basePath = (config.basePath ?? "/api/agent").replace(/\/+$/, "");
   const lock = config.lock ?? createMemoryTurnLock();
+  // shortcut: a stop reaches only turns running in this process; with several
+  // processes, route a conversation's requests to one (sticky sessions).
+  const running = new Map<string, AbortController>();
   const channel = config.channel ?? createMemoryEventChannel();
   const turnTimeoutMs = config.turnTimeoutMs ?? 60_000;
   // Outlives the turn's own timeout, which still leaves the record to save.
@@ -268,6 +395,8 @@ export function createAgent<Session>(config: AgentConfig<Session>): Agent<Sessio
     emit?: (event: AgentEvent) => void;
     isOpen: () => boolean;
     lockToken: string;
+    /** The state changed just before the turn, so it redraws the pinned card. */
+    stateChanged?: boolean;
     /**
      * Runs first, inside the turn, so the visitor sees it start: a confirmed
      * tool. Gives the turn its input and the call for the record.
@@ -305,6 +434,8 @@ export function createAgent<Session>(config: AgentConfig<Session>): Agent<Sessio
       toolCalls: [],
     };
     let missionTurn: MissionTurn<Session> | undefined;
+    const stopper = new AbortController();
+    running.set(conversation.id, stopper);
     try {
       emit({
         type: "RUN_STARTED",
@@ -325,6 +456,22 @@ export function createAgent<Session>(config: AgentConfig<Session>): Agent<Sessio
         const facts = await missionFacts(args.session, saved.state, request);
         missionTurn = new MissionTurn(mission, saved, facts);
         if (missionTurn.stuck) record.stuck = true;
+        if (args.stateChanged) missionTurn.markChanged();
+        if (input.kind === "event" && input.type === "idle") {
+          const { step, putOff } = (input.data ?? {}) as {
+            step?: string;
+            putOff?: boolean;
+          };
+          const label = (step && mission.byId.get(step)?.label) ?? step;
+          missionTurn.note(
+            putOff
+              ? `The person has not answered about "${label}" for a while, so it was left for later. Briefly move on to the current step.`
+              : `The person has been quiet since your last reply. Briefly ask again about "${label}", without repeating everything.`,
+          );
+        } else {
+          // Anything but a nudge means the person (or the host) acted: nudges start over.
+          delete missionTurn.record.idles;
+        }
       }
       await runTurn(
         {
@@ -349,6 +496,7 @@ export function createAgent<Session>(config: AgentConfig<Session>): Agent<Sessio
           runId,
           emit,
           record,
+          stop: stopper.signal,
         },
       );
     } catch (error) {
@@ -375,6 +523,7 @@ export function createAgent<Session>(config: AgentConfig<Session>): Agent<Sessio
           reportError(error);
         }
       }
+      if (running.get(conversation.id) === stopper) running.delete(conversation.id);
       record.endedAt = Date.now();
       record.visitorLeft = !args.isOpen();
       await finishRecord(record, request);
@@ -437,13 +586,13 @@ export function createAgent<Session>(config: AgentConfig<Session>): Agent<Sessio
     const body = await readBody(request);
     if (body instanceof Response) return body;
 
-    const text = typeof body.text === "string" ? body.text.trim() : "";
-    if (!text || text.length > MAX_TEXT_LENGTH) {
-      return json(400, {
+    let text = typeof body.text === "string" ? body.text.trim() : "";
+    const tooLong = () =>
+      json(400, {
         ok: false,
-        error: `Write a message of 1 to ${MAX_TEXT_LENGTH} characters.`,
+        error: `Write a message of 1 to ${maxMessageLength} characters.`,
       });
-    }
+    if (!text || text.length > maxMessageLength) return tooLong();
     const { conversationId, page } = body;
     if (conversationId !== undefined && !isConversationId(conversationId)) {
       return json(400, { ok: false, error: "That conversation id is not valid." });
@@ -455,28 +604,80 @@ export function createAgent<Session>(config: AgentConfig<Session>): Agent<Sessio
       return json(400, { ok: false, error: "That page description is not valid." });
     }
 
-    if (conversationId === undefined) {
-      // Counted only once the message itself is acceptable, so a bad request
-      // is not a new conversation. It was already counted as a request above.
-      const wait = await limits.takeConversation(who.session, request, who.key);
-      if (wait !== undefined) return tooMany("new conversations", wait);
-    }
-    const conversation =
+    // Loaded before beforeTurn, so the hook only ever sees the person's own conversation.
+    let conversation =
       conversationId === undefined
-        ? await store.create(who.key)
-        : await store.load(conversationId, who.key);
-    if (!conversation) return json(404, { ok: false, error: "Conversation not found." });
-    const lockToken = await lock.acquire(conversation.id, conversation.owner, lockTtlMs);
-    if (!lockToken) {
+        ? undefined
+        : await store.load(conversationId as string, who.key);
+    if (conversationId !== undefined && !conversation) {
+      return json(404, { ok: false, error: "Conversation not found." });
+    }
+
+    // Locked before beforeTurn, so the hook's work (spending a one-time code,
+    // say) is never done for a message then refused as busy.
+    let lockToken = conversation
+      ? await lock.acquire(conversation.id, conversation.owner, lockTtlMs)
+      : undefined;
+    if (conversation && !lockToken) {
       return json(409, { ok: false, error: "Wait for the current reply to finish." });
     }
-    return streamTurn({
-      conversation,
-      session: who.session,
-      request,
-      input: { kind: "message", text, ...(page ? { page: page as string } : {}) },
-      lockToken,
-    });
+    let handedOver = false;
+    try {
+      let input: TurnInput = {
+        kind: "message",
+        text,
+        ...(page ? { page: page as string } : {}),
+      };
+      const taken = await config.beforeTurn?.({
+        text,
+        ...(page ? { page: page as string } : {}),
+        ...(conversationId !== undefined
+          ? { conversationId: conversationId as string }
+          : {}),
+        session: who.session,
+        request,
+      });
+      if (taken && "response" in taken) return taken.response;
+      if (taken && "event" in taken) {
+        const { type, data } = taken.event;
+        if (!EVENT_TYPE.test(type) || RESERVED_EVENTS.includes(type)) {
+          throw new Error(`beforeTurn: event type "${type}" is not allowed`);
+        }
+        input = { kind: "event", type, ...(data !== undefined ? { data } : {}) };
+      } else if (taken && "text" in taken) {
+        text = taken.text.trim();
+        if (!text || text.length > maxMessageLength) return tooLong();
+        input = { ...input, text };
+      }
+
+      if (!conversation) {
+        // Counted only once the message itself is acceptable, so a bad request
+        // is not a new conversation. It was already counted as a request above.
+        const wait = await limits.takeConversation(who.session, request, who.key);
+        if (wait !== undefined) return tooMany("new conversations", wait);
+        conversation = await store.create(who.key);
+        // A new conversation: nothing else can hold its lock yet.
+        lockToken = await lock.acquire(conversation.id, conversation.owner, lockTtlMs);
+        if (!lockToken) {
+          return json(409, { ok: false, error: "Wait for the current reply to finish." });
+        }
+      }
+      const response = streamTurn({
+        conversation,
+        session: who.session,
+        request,
+        input,
+        lockToken: lockToken!,
+      });
+      handedOver = true;
+      return response;
+    } finally {
+      if (lockToken && !handedOver) {
+        await lock
+          .release(conversation!.id, lockToken)
+          .catch((error: unknown) => config.onError?.(error, request));
+      }
+    }
   }
 
   /** The person's answer on a confirm card: runs the asked tool on yes, then a turn. */
@@ -530,7 +731,10 @@ export function createAgent<Session>(config: AgentConfig<Session>): Agent<Sessio
             ...config.confirmCard!({
               confirmationId,
               tool: pending.tool,
-              question: entry.tool.confirm!(pending.input),
+              question: await abortable(
+                Promise.resolve(entry.tool.confirm!(pending.input, who.session)),
+                AbortSignal.timeout(turnTimeoutMs),
+              ),
               closed: { answer },
             }),
             id: confirmCardId(confirmationId),
@@ -596,7 +800,7 @@ export function createAgent<Session>(config: AgentConfig<Session>): Agent<Sessio
                     signal,
                   );
                   ran = {
-                    ok: true,
+                    ok: outcome.failed !== true,
                     result: outcome.result ?? null,
                     cards: outcome.cards ?? [],
                   };
@@ -654,6 +858,102 @@ export function createAgent<Session>(config: AgentConfig<Session>): Agent<Sessio
     }
   }
 
+  /** The person's Stop: ends the conversation's running reply, keeping what was said. */
+  async function stop(request: Request): Promise<Response> {
+    const contentType = request.headers.get("content-type") ?? "";
+    if (!contentType.toLowerCase().includes("application/json")) {
+      return json(415, { ok: false, error: "Send the request as JSON." });
+    }
+    const who = await owner(request);
+    if (who instanceof Response) return who;
+    const body = await readBody(request);
+    if (body instanceof Response) return body;
+    const { conversationId } = body;
+    if (!isConversationId(conversationId)) {
+      return json(400, { ok: false, error: "That conversation id is not valid." });
+    }
+    if (!(await store.load(conversationId, who.key))) {
+      return json(404, { ok: false, error: "Conversation not found." });
+    }
+    const turn = running.get(conversationId);
+    if (turn) {
+      turn.abort();
+      return json(200, { ok: true, stopped: true });
+    }
+    if (await lock.isHeld(conversationId)) {
+      return json(409, { ok: false, error: "That reply can't be stopped from here." });
+    }
+    return json(200, { ok: true, stopped: false });
+  }
+
+  /**
+   * The page's word that the person has gone quiet. Checked here, not trusted:
+   * a step is open, no turn runs, and at most two nudges come between two
+   * things the person does. The first asks the step again; the second puts it
+   * off, unless the step says it cannot be, and then nothing happens.
+   */
+  async function idle(request: Request): Promise<Response> {
+    const contentType = request.headers.get("content-type") ?? "";
+    if (!contentType.toLowerCase().includes("application/json")) {
+      return json(415, { ok: false, error: "Send the request as JSON." });
+    }
+    if (!mission?.config.idle) return json(404, { ok: false, error: "Not found." });
+    const who = await admitted(request);
+    if (who instanceof Response) return who;
+    const body = await readBody(request);
+    if (body instanceof Response) return body;
+    const { conversationId } = body;
+    if (!isConversationId(conversationId)) {
+      return json(400, { ok: false, error: "That conversation id is not valid." });
+    }
+    if (!(await store.load(conversationId, who.key))) {
+      return json(404, { ok: false, error: "Conversation not found." });
+    }
+    const lockToken = await lock.acquire(conversationId, who.key, lockTtlMs);
+    if (!lockToken) {
+      return json(409, { ok: false, error: "Wait for the current reply to finish." });
+    }
+    let handedOver = false;
+    try {
+      const found = await store.load(conversationId, who.key);
+      if (!found) return json(404, { ok: false, error: "Conversation not found." });
+      const saved = found.mission ?? newMissionRecord(mission);
+      const facts = await missionFacts(who.session, saved.state, request);
+      const turn = new MissionTurn(mission, saved, facts);
+      const step =
+        turn.record.active && !turn.finished ? turn.progress().current : undefined;
+      // Nudges count for one step: a step the host moved on to starts at its first.
+      const idles = step === turn.record.lastStep ? (turn.record.idles ?? 0) : 0;
+      if (!step || idles >= MAX_IDLES) return json(200, { ok: true, nudged: false });
+      turn.record.idles = idles + 1;
+      const putOff = idles + 1 === MAX_IDLES;
+      if (putOff && !turn.putOff(step)) {
+        // A step that cannot be put off waits for the person; this nudge is spent.
+        await store.saveMission(found.id, found.owner, turn.record);
+        return json(200, { ok: true, nudged: false });
+      }
+      handedOver = true;
+      return streamTurn({
+        conversation: { ...found, mission: turn.record },
+        session: who.session,
+        request,
+        input: {
+          kind: "event",
+          type: "idle",
+          data: { step, ...(putOff ? { putOff } : {}) },
+        },
+        lockToken,
+        stateChanged: putOff,
+      });
+    } finally {
+      if (!handedOver) {
+        await lock
+          .release(conversationId, lockToken)
+          .catch((error: unknown) => config.onError?.(error, request));
+      }
+    }
+  }
+
   /** In mission mode a step's tools are open only while it is current, at the press too. */
   async function toolOpen(
     conversation: Conversation,
@@ -668,7 +968,7 @@ export function createAgent<Session>(config: AgentConfig<Session>): Agent<Sessio
   }
 
   async function readBody(request: Request): Promise<Record<string, unknown> | Response> {
-    const raw = await readCapped(request, MAX_BODY_BYTES);
+    const raw = await readCapped(request, maxBodyBytes);
     if (raw === undefined) return json(413, { ok: false, error: "Request too large." });
     let body: unknown;
     try {
@@ -689,6 +989,7 @@ export function createAgent<Session>(config: AgentConfig<Session>): Agent<Sessio
     input: TurnInput;
     lockToken: string;
     runFirst?: Parameters<typeof executeTurn>[0]["runFirst"];
+    stateChanged?: boolean;
   }): Response {
     const encoder = new TextEncoder();
     let open = true;
@@ -809,6 +1110,12 @@ export function createAgent<Session>(config: AgentConfig<Session>): Agent<Sessio
       conversationId: found.id,
       running: await lock.isHeld(found.id),
       items: visibleThread(found.messages),
+      turns: found.turns
+        .filter((turn) => turn.toolCalls.length > 0)
+        .map((turn): TurnActivity => ({
+          turnId: turn.turnId,
+          tools: turn.toolCalls.map(({ name, ok }) => ({ name, ok })),
+        })),
       ...(missionView ? { mission: missionView } : {}),
     });
   }
@@ -936,11 +1243,188 @@ export function createAgent<Session>(config: AgentConfig<Session>): Agent<Sessio
     return { ok: true as const, moved: await store.transfer(from, to) };
   }
 
+  async function updateState(
+    input: UpdateStateInput<Session>,
+  ): Promise<UpdateStateResult> {
+    if (!isRecord(input.changes)) return { ok: false, reason: "invalid" };
+    const result = await outsideTurn(input);
+    // Without a card there is nothing to be stale, and without a function nothing refuses.
+    return result.ok
+      ? { ok: true, progress: result.progress }
+      : (result as UpdateStateResult);
+  }
+
+  async function press(input: PressInput<Session>): Promise<PressResult> {
+    if (typeof input.cardId !== "string" || input.cardId.length === 0) {
+      return { ok: false, reason: "invalid" };
+    }
+    return outsideTurn(input);
+  }
+
+  /** A change from the host's code between turns: `updateState`, or a press with its card. */
+  async function outsideTurn(
+    input: Omit<PressInput<Session>, "cardId"> & { cardId?: string },
+  ): Promise<PressResult> {
+    const refuse = (reason: "not-found" | "busy" | "invalid" | "stale") => ({
+      ok: false as const,
+      reason,
+    });
+    const key = config.conversationKey(input.session);
+    const { changes, cards = [], closes = [], event } = input;
+    if (
+      !mission ||
+      !key ||
+      !isConversationId(input.conversationId) ||
+      (changes !== undefined && typeof changes !== "function" && !isRecord(changes)) ||
+      !Array.isArray(cards) ||
+      !cards.every((card) => isRecord(card) && typeof card.id === "string") ||
+      !Array.isArray(closes) ||
+      !closes.every((id) => typeof id === "string") ||
+      (event !== undefined &&
+        (!EVENT_TYPE.test(event?.type ?? "") || RESERVED_EVENTS.includes(event.type)))
+    ) {
+      return refuse("invalid");
+    }
+    if (!(await store.load(input.conversationId, key))) return refuse("not-found");
+    const lockToken = await lock.acquire(input.conversationId, key, lockTtlMs);
+    if (!lockToken) return refuse("busy");
+    const request =
+      input.request ??
+      new Request(`http://agent.invalid${basePath}/state`, { method: "POST" });
+    let handedOver = false;
+    try {
+      // Read again under the lock, so a turn that just ended is not overwritten.
+      const found = await store.load(input.conversationId, key);
+      if (!found) return refuse("not-found");
+      const saved = found.mission ?? newMissionRecord(mission);
+      if (input.cardId !== undefined && !cardOpen(found, saved, input.cardId)) {
+        return refuse("stale");
+      }
+      const facts = await missionFacts(input.session, saved.state, request);
+      const turn = new MissionTurn(mission, saved, facts);
+      let decided: MissionState | undefined;
+      if (typeof changes === "function") {
+        const decision: Record<string, unknown> | undefined = await changes(
+          structuredClone(turn.record.state),
+        );
+        if (isRecord(decision) && isRecord(decision.refuse)) {
+          const { code, message, status } = decision.refuse;
+          return {
+            ok: false,
+            reason: "refused",
+            code: String(code),
+            message: String(message),
+            ...(typeof status === "number" ? { status } : {}),
+          };
+        }
+        const chosen = isRecord(decision) ? decision.changes : undefined;
+        if (chosen !== undefined && !isRecord(chosen)) return refuse("invalid");
+        decided = chosen;
+      } else decided = changes;
+      if (decided && Object.keys(decided).length > 0) {
+        // The host's own code: it may change a final step's fields.
+        const problems = turn.change(decided, true);
+        if (problems.length > 0) return { ok: false, reason: "invalid", problems };
+        // A question waiting on a field this change sets is answered, so the next
+        // message is not read as its answer.
+        const waiting = turn.record.waiting;
+        if (waiting && Object.hasOwn(decided, waiting.field)) delete turn.record.waiting;
+      }
+      if (input.cardId !== undefined) {
+        // The person did something, so the idle nudges start over.
+        delete turn.record.idles;
+        const closed = [...(turn.record.closedCards ?? []), ...closes];
+        // shortcut: keeps the newest 200 closed ids; an older card shows as still open.
+        turn.record.closedCards = [...new Set(closed)].slice(-200);
+      }
+      if (!event) {
+        // No turn follows to mark it, so the step the person now sees counts as asked.
+        const current = turn.record.active ? turn.progress().current : undefined;
+        if (current) turn.markAsked(current);
+      }
+      await store.saveMission(found.id, found.owner, turn.record);
+      const progress = turn.progress();
+
+      if (event) {
+        handedOver = true;
+        return {
+          ok: true,
+          progress,
+          reply: streamTurn({
+            conversation: { ...found, mission: turn.record },
+            session: input.session,
+            request,
+            input: {
+              kind: "event",
+              type: event.type,
+              ...(event.data !== undefined ? { data: event.data } : {}),
+              ...(cards.length ? { cards } : {}),
+            },
+            lockToken,
+            stateChanged: true,
+          }),
+        };
+      }
+      if (cards.length > 0) {
+        await store.append(found.id, found.owner, [
+          {
+            role: "event",
+            type: "card_pressed",
+            data: { cardId: input.cardId },
+            cards,
+            at: Date.now(),
+          },
+        ]);
+      }
+      // Open tabs redraw the cards, the step rail and the pinned card, as after a turn.
+      const runId = `state-${globalThis.crypto.randomUUID()}`;
+      const publish = (event: Record<string, unknown> & { type: AgentEvent["type"] }) =>
+        Promise.resolve()
+          .then(() =>
+            channel.publish(found.id, {
+              ...event,
+              runId,
+              timestamp: Date.now(),
+            } as AgentEvent),
+          )
+          .catch((error: unknown) => config.onError?.(error, request));
+      for (const card of cards) await publish({ type: "CARD", card });
+      try {
+        const pinned = await mission.config.pinned?.(turn.record.state);
+        if (pinned) await publish({ type: "CARD", card: { ...pinned, pinned: true } });
+      } catch (error) {
+        config.onError?.(error, request);
+      }
+      await publish({ type: "MISSION_PROGRESS", progress });
+      return { ok: true, progress };
+    } finally {
+      if (!handedOver) {
+        await lock
+          .release(input.conversationId, lockToken)
+          .catch((error: unknown) => config.onError?.(error, request));
+      }
+    }
+  }
+
+  /** A card can be pressed while it is in the thread, not closed and not replaced. */
+  function cardOpen(found: Conversation, saved: MissionRecord, cardId: string): boolean {
+    if (saved.closedCards?.includes(cardId)) return false;
+    let shown = false;
+    for (const item of visibleThread(found.messages)) {
+      if (item.role !== "card") continue;
+      if (item.card.id === cardId) shown = true;
+      if (item.card.replaces === cardId) return false;
+    }
+    return shown;
+  }
+
   return {
     mode: config.mode,
     wake,
     missionAllows,
     handOver,
+    updateState,
+    press,
     async handle(request) {
       const origin = request.headers.get("origin");
       // Only an allowed origin gets headers; any other is refused by the browser.
@@ -975,6 +1459,12 @@ export function createAgent<Session>(config: AgentConfig<Session>): Agent<Sessio
       if (path === `${basePath}/turn`) {
         return request.method === "POST" ? await turn(request) : methodNotAllowed("POST");
       }
+      if (path === `${basePath}/stop`) {
+        return request.method === "POST" ? await stop(request) : methodNotAllowed("POST");
+      }
+      if (path === `${basePath}/idle`) {
+        return request.method === "POST" ? await idle(request) : methodNotAllowed("POST");
+      }
       if (path === `${basePath}/confirm`) {
         return request.method === "POST"
           ? await confirm(request)
@@ -1006,21 +1496,32 @@ export function visibleThread(messages: AgentMessage[]): ThreadItem[] {
   const items: ThreadItem[] = [];
   // A card sent again with its id (an answered confirm card) takes the first one's place.
   const placed = new Map<string, number>();
-  const addCard = (card: AgentCard, at: number) => {
+  const addCard = (card: AgentCard, at: number, turnId: string | undefined) => {
     const index = placed.get(card.id);
-    if (index !== undefined) items[index] = { role: "card", card, at: items[index]!.at };
+    const first = index !== undefined ? items[index]! : undefined;
+    // A card sent again keeps its place, its time and the turn it first came from.
+    const item: ThreadItem = { role: "card", card, at: first?.at ?? at };
+    const from = first ? first.turnId : turnId;
+    if (from) item.turnId = from;
+    if (index !== undefined) items[index] = item;
     else {
       placed.set(card.id, items.length);
-      items.push({ role: "card", card, at });
+      items.push(item);
     }
   };
   for (const message of messages) {
+    const turnId = message.turnId;
     if (message.role === "tool" || message.role === "event") {
-      for (const card of message.cards ?? []) addCard(card, message.at);
+      for (const card of message.cards ?? []) addCard(card, message.at, turnId);
     } else if (message.text) {
-      items.push({ role: message.role, text: message.text, at: message.at });
+      items.push({
+        role: message.role,
+        text: message.text,
+        at: message.at,
+        ...(turnId ? { turnId } : {}),
+      });
       if (message.role === "user") {
-        for (const card of message.cards ?? []) addCard(card, message.at);
+        for (const card of message.cards ?? []) addCard(card, message.at, turnId);
       }
     }
   }

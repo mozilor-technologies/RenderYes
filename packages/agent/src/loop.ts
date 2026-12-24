@@ -16,6 +16,9 @@
  *   any cards; an error's detail goes to the host's error hook.
  * - A tool with `confirm` never runs here. The model's call shows the person a
  *   card, and only their press, through the agent's confirm route, runs it.
+ * - A stop ends the model's reply where it is and keeps what was said. A tool
+ *   already running finishes, since it may be changing something; no new one
+ *   starts.
  */
 import type { ErrorObject, ValidateFunction } from "ajv";
 import Ajv2020 from "ajv/dist/2020.js";
@@ -47,6 +50,8 @@ export interface AgentToolContext<Session> {
 export interface AgentToolOutcome {
   /** What the model sees. */
   result: unknown;
+  /** The tool ran but what it did failed: recorded and shown as not ok. */
+  failed?: boolean;
   /** What the visitor sees, drawn in the thread. */
   cards?: AgentCard[];
 }
@@ -60,9 +65,10 @@ export interface AgentTool<Session = unknown> {
   /**
    * Makes the person confirm before the tool runs, for a change they must
    * agree to (creating an account, say). Returns the question their card asks,
-   * from the input the model gave. Their press runs exactly that input.
+   * from the input the model gave and the person's session, so it can look up
+   * a price or a date. Their press runs exactly that input.
    */
-  confirm?: (input: unknown) => string;
+  confirm?: (input: unknown, session: Session) => string | Promise<string>;
   /**
    * How long the tool may run, in ms. Default: the turn's limit. A tool that
    * runs out of time is not stopped, so the model is told it may still finish.
@@ -135,6 +141,8 @@ export interface Turn<Session> {
   emit: (event: AgentEvent) => void;
   /** Filled in as the turn runs; the caller sets its end and saves it. */
   record: TurnRecord;
+  /** Aborted when the person stops the reply. */
+  stop?: AbortSignal;
 }
 
 /** Said when the round cap stops a turn that was still calling tools. */
@@ -195,7 +203,11 @@ export async function runTurn<Session>(
   const send = (event: Record<string, unknown> & { type: AgentEvent["type"] }) =>
     emit({ ...event, runId, timestamp: Date.now() } as AgentEvent);
   const save = (messages: AgentMessage[]) =>
-    store.append(conversation.id, conversation.owner, messages);
+    store.append(
+      conversation.id,
+      conversation.owner,
+      messages.map((message) => ({ ...message, turnId: runId })),
+    );
 
   const { input, mission } = turn;
   // A waiting question or the host's reader gets the message before the model.
@@ -263,9 +275,19 @@ export async function runTurn<Session>(
     timedOut = true;
     controller.abort();
   }, settings.turnTimeoutMs);
+  // The model hears a stop; tools only hear the time limit, so a running one finishes.
+  const modelSignal = turn.stop
+    ? AbortSignal.any([controller.signal, turn.stop])
+    : controller.signal;
+  const stopped = () => turn.stop?.aborted === true && !timedOut;
+  const endStopped = () => {
+    record.outcome = "stopped";
+    send({ type: "RUN_FINISHED", stopped: true });
+  };
 
   try {
     for (let round = 1; round <= settings.maxRounds; round++) {
+      if (stopped()) return endStopped();
       if (timedOut) {
         record.outcome = "timeout";
         send({ type: "RUN_ERROR", kind: "timeout", reason: TIMED_OUT });
@@ -307,7 +329,7 @@ export async function runTurn<Session>(
           ].join("\n\n"),
           messages: withoutCards(history),
           tools: toolsFor(prepared, mission),
-          signal: controller.signal,
+          signal: modelSignal,
         })) {
           if (part.type === "text") {
             if (!text) send({ type: "TEXT_MESSAGE_START", messageId });
@@ -320,11 +342,20 @@ export async function runTurn<Session>(
             modelId = part.modelId;
           }
         }
+        // Some runners (the AI SDK's) end the stream quietly when aborted.
+        modelSignal.throwIfAborted();
         recordModelCall(true);
         await charge();
       } catch (error) {
         recordModelCall(false);
         await charge();
+        if (stopped()) {
+          if (text) {
+            send({ type: "TEXT_MESSAGE_END", messageId });
+            await save([{ role: "assistant", text, toolCalls: [], at: Date.now() }]);
+          }
+          return endStopped();
+        }
         record.outcome = timedOut ? "timeout" : "model-error";
         if (!timedOut) record.error = errorDetail(error);
         if (text) {
@@ -357,7 +388,7 @@ export async function runTurn<Session>(
       const results: ToolResultRecord[] = [];
       const cards: AgentCard[] = [];
       for (const call of calls) {
-        if (controller.signal.aborted) {
+        if (controller.signal.aborted || stopped()) {
           const output = { error: "Cancelled." };
           results.push({ id: call.id, name: call.name, ok: false, output });
           record.toolCalls.push({
@@ -472,7 +503,10 @@ async function runTool<Session>(
   if (entry.tool.confirm) {
     const confirmationId = globalThis.crypto.randomUUID();
     try {
-      const question = entry.tool.confirm(call.input);
+      const question = await abortable(
+        Promise.resolve(entry.tool.confirm(call.input, turn.session)),
+        signal,
+      );
       const card = {
         ...settings.confirmCard!({ confirmationId, tool: call.name, question }),
         id: confirmCardId(confirmationId),
@@ -511,7 +545,12 @@ async function runTool<Session>(
       limit,
     );
     return {
-      result: { id: call.id, name: call.name, ok: true, output: outcome.result ?? null },
+      result: {
+        id: call.id,
+        name: call.name,
+        ok: outcome.failed !== true,
+        output: outcome.result ?? null,
+      },
       cards: outcome.cards ?? [],
     };
   } catch (error) {

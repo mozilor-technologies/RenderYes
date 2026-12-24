@@ -67,10 +67,10 @@ Prefer the smallest reversible implementation that satisfies the documented prod
 
 **This workspace uses two Zod majors. Do not pass schemas across that boundary.**
 
-| Zod       | Packages                                         | Why                                        |
-| --------- | ------------------------------------------------ | ------------------------------------------ |
-| `4.4.3`   | `capability-catalog`, `data-runtime`, `generate` | Our own schemas                            |
-| `3.25.76` | `react`                                          | Forced by `@a2ui/react` / `@a2ui/web_core` |
+| Zod       | Packages                                                   | Why                                        |
+| --------- | ---------------------------------------------------------- | ------------------------------------------ |
+| `4.6.6`   | `capability-catalog`, `data-runtime`, `generate`, `server` | Our own schemas                            |
+| `3.25.76` | `react`                                                    | Forced by `@a2ui/react` / `@a2ui/web_core` |
 
 Every package above **pins an exact version, not a range.** Zod instances are not
 cross-compatible: a schema built with v3 will not validate in v4, and the
@@ -87,7 +87,7 @@ Rules:
   validator cannot make that trip; it rebuilds an equivalent Ajv-backed
   contract from JSON Schema instead.
 - A new package that renders (depends on A2UI) belongs on `3.25.76`. Anything
-  else belongs on `4.4.3`.
+  else belongs on `4.6.6`.
 - If A2UI later supports Zod 4, collapse to one version in a single change
   rather than migrating package by package.
 

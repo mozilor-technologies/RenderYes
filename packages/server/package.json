@@ -59,6 +59,6 @@
     "@renderyes/starter-catalog": "workspace:*",
     "@types/node": "^22.0.0",
     "pg-mem": "3.0.14",
-    "zod": "4.4.3"
+    "zod": "4.6.6"
   }
 }

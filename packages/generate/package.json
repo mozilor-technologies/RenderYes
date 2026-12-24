@@ -46,7 +46,7 @@
     "@renderyes/server": "workspace:*",
     "@renderyes/site-sdk": "workspace:*",
     "esbuild": "^0.28.2",
-    "zod": "4.4.3"
+    "zod": "4.6.6"
   },
   "peerDependencies": {
     "react": ">=18",

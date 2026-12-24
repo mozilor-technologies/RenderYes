@@ -93,13 +93,18 @@ test("the request limit's number, window and key are the host's", async () => {
     key: "9.9.9.9",
   });
 
+  // A clock of the test's own: a slow runner could outlast a real 40 ms window.
+  let clock = 1_800_000_000_000;
   const short = setup({
     rounds: many(5),
-    limits: { requests: { perWindow: 1, windowMs: 40 } },
+    limits: {
+      store: createMemoryLimitStore({ now: () => clock }),
+      requests: { perWindow: 1, windowMs: 40 },
+    },
   });
   assert.equal((await short.agent.handle(post())).status, 200);
   assert.equal((await short.agent.handle(post())).status, 429);
-  await new Promise((resolve) => setTimeout(resolve, 60));
+  clock += 60;
   assert.equal(
     (await short.agent.handle(post())).status,
     200,

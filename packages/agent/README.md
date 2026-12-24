@@ -245,8 +245,8 @@ Each conversation owner may hold three `/listen` streams open at once; a fourth
 is refused with 429 until one closes. A stream is counted once by the request
 limit when it opens, so without this they could add up over time. The count is
 per process. A stream's place is given back when the stream is cancelled, which
-on Node needs `toNodeHandler` from a `@renderyes/server` newer than 0.5.0:
-up to that version it never told a handler that the client had gone, so a closed
+on Node needs `toNodeHandler` from `@renderyes/server` 0.6.0 or later:
+before that it never told a handler that the client had gone, so a closed
 tab kept its stream, timer and subscription until the process ended.
 
 `requests` also takes a list of rules. Every rule counts every turn, and a turn

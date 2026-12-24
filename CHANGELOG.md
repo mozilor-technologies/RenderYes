@@ -4,6 +4,21 @@ All twelve public `@renderyes/*` packages release together at one version.
 [Changesets](https://github.com/changesets/changesets) generates per-package
 changelogs from the changeset files committed with each pull request.
 
+## 0.7.0
+
+The agent gives its host more control around a turn. `POST /stop` ends a
+running reply and keeps what was said. `beforeTurn` reads each message before
+the model does, so a one-time code never reaches it. In mission mode,
+`agent.updateState` and `agent.press` change the gathered state outside a
+turn, under the conversation's lock, and an opt-in `POST /idle` asks the open
+step again, then puts it off. A step marked `final` keeps its fields fixed
+once done; other gathered data can still change after the mission finishes,
+which no longer fixes everything. The restored thread names each item's turn
+and the tools each turn ran. zod is now 4.6.6 in `capability-catalog`,
+`data-runtime`, `generate` and `server`, for a high-severity advisory: crafted
+input could exhaust memory while being parsed. See each package's changelog
+for details.
+
 ## 0.6.0
 
 The agent's limits can hold several rules at once, including a cap on the

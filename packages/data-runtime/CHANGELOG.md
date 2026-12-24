@@ -1,5 +1,14 @@
 # @renderyes/data-runtime
 
+## 0.7.0
+
+### Patch Changes
+
+- c9c5d7d: zod is now 4.6.6, which fixes a high-severity advisory: a crafted input could exhaust memory while being parsed. `@renderyes/server` parses request bodies with zod, so a request could reach it. `@renderyes/react` stays on zod 3.25.76, which A2UI requires and which has no patched release.
+- Updated dependencies [c9c5d7d]
+  - @renderyes/capability-catalog@0.7.0
+  - @renderyes/core@0.7.0
+
 ## 0.6.0
 
 ### Patch Changes

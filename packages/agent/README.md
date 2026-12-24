@@ -139,7 +139,8 @@ nothing to carry on, `{ text }` to carry on with other text, `{ event: { type,
 data? } }` to run the turn on your own event instead (as `wake` does), or `{
 response }` to answer the request yourself. With `event` or `response` the
 message is never stored. A `conversationId` it sees is already checked to be
-the person's own.
+the person's own, and no reply is running in it: a message sent while one runs
+is refused before the hook sees it, so a code it spends always gets its turn.
 
 ## The stream
 
@@ -274,9 +275,9 @@ event? })` is the person's press on a card of yours. Under the
   the press, decides what to say next.
 - **Idle.** With `idle: true` the page may post `POST /idle` when the person
   has gone quiet after a reply. The server checks it: a step must be open, no
-  turn running, and at most two nudges come between two things the person
-  does. The first runs a short turn that asks the open step again; the second
-  puts the step off and moves on, unless the step has `canPutOff: false`, and
+  turn running, and at most two nudges on one step come between two things
+  the person does. The first runs a short turn that asks the open step again;
+  the second puts the step off and moves on, unless the step has `canPutOff: false`, and
   then nothing happens. The page chooses how long to wait. To refuse it (a
   closed case, say), handle the path before passing the request to
   `agent.handle`.

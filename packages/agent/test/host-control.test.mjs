@@ -775,3 +775,91 @@ test("idle is opt-in, owned, refused while a turn runs, and never puts off a ste
   await agent.handle(request("stop", { conversationId: id }));
   await (await running).text();
 });
+
+test("nudges count for one step: a step the host moved on to is asked before it is put off", async () => {
+  const { agent, store, model } = setup({
+    mode: "mission",
+    mission: { ...mission, idle: true },
+    rounds: [[text("Which plan?")], [text("Plan?")], [text("Light or dark?")]],
+  });
+  await eventsOf(await agent.handle(request("turn", { text: "team acme" })));
+  const { id } = await store.latest("ana");
+  await eventsOf(await agent.handle(idle(id)));
+  assert.equal(
+    (
+      await agent.updateState({
+        conversationId: id,
+        session: { user: "ana" },
+        changes: { plan: "team" },
+      })
+    ).ok,
+    true,
+  );
+
+  await eventsOf(await agent.handle(idle(id)));
+  assert.match(model.calls[2].instructions, /quiet since your last reply.*"Theme"/);
+  assert.deepEqual((await store.load(id, "ana")).mission.putOff, []);
+});
+
+test("a reader that also finds a final field still records the rest", async () => {
+  const { agent, store } = setup({
+    mode: "mission",
+    mission: {
+      ...mission,
+      steps: mission.steps.map((step) =>
+        step.id === "team" ? { ...step, fields: ["team"], final: true } : step,
+      ),
+      readFirst: (said) => ({
+        ...(/team (\w+)/.exec(said) ? { team: /team (\w+)/.exec(said)[1] } : {}),
+        ...(/plan (\w+)/.exec(said) ? { plan: /plan (\w+)/.exec(said)[1] } : {}),
+      }),
+    },
+    rounds: [[text("Which plan?")], [text("Done.")]],
+  });
+  await eventsOf(await agent.handle(request("turn", { text: "team acme" })));
+  const { id } = await store.latest("ana");
+  await eventsOf(
+    await agent.handle(
+      request("turn", { conversationId: id, text: "team bolt, plan team" }),
+    ),
+  );
+  assert.deepEqual((await store.load(id, "ana")).mission.state, {
+    team: "acme",
+    plan: "team",
+  });
+});
+
+test("beforeTurn does not run for a message sent while a reply is running", async () => {
+  const seen = [];
+  const model = hangingRunner([[HANG]]);
+  const { agent, store } = setup({
+    model,
+    beforeTurn: ({ text }) => void seen.push(text),
+  });
+  await store.create("ana");
+  const { id } = await store.latest("ana");
+  const running = agent.handle(request("turn", { conversationId: id, text: "first" }));
+  await model.reached;
+  const busy = await agent.handle(
+    request("turn", { conversationId: id, text: "123456" }),
+  );
+  assert.equal(busy.status, 409);
+  assert.deepEqual(seen, ["first"]);
+  await agent.handle(request("stop", { conversationId: id }));
+  await (await running).text();
+
+  // And a hook that answers itself frees the conversation for the next message.
+  const { agent: other, store: otherStore } = setup({
+    rounds: [[text("hi")]],
+    beforeTurn: ({ text }) =>
+      text === "code" ? { response: new Response("ok") } : undefined,
+  });
+  await otherStore.create("ana");
+  const { id: otherId } = await otherStore.latest("ana");
+  await other.handle(request("turn", { conversationId: otherId, text: "code" }));
+  const next = await other.handle(
+    request("turn", { conversationId: otherId, text: "hello" }),
+  );
+  assert.equal(next.status, 200);
+  await next.text();
+});

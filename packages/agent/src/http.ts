@@ -613,51 +613,71 @@ export function createAgent<Session>(config: AgentConfig<Session>): Agent<Sessio
       return json(404, { ok: false, error: "Conversation not found." });
     }
 
-    let input: TurnInput = {
-      kind: "message",
-      text,
-      ...(page ? { page: page as string } : {}),
-    };
-    const taken = await config.beforeTurn?.({
-      text,
-      ...(page ? { page: page as string } : {}),
-      ...(conversationId !== undefined
-        ? { conversationId: conversationId as string }
-        : {}),
-      session: who.session,
-      request,
-    });
-    if (taken && "response" in taken) return taken.response;
-    if (taken && "event" in taken) {
-      const { type, data } = taken.event;
-      if (!EVENT_TYPE.test(type) || RESERVED_EVENTS.includes(type)) {
-        throw new Error(`beforeTurn: event type "${type}" is not allowed`);
-      }
-      input = { kind: "event", type, ...(data !== undefined ? { data } : {}) };
-    } else if (taken && "text" in taken) {
-      text = taken.text.trim();
-      if (!text || text.length > maxMessageLength) return tooLong();
-      input = { ...input, text };
-    }
-
-    if (!conversation) {
-      // Counted only once the message itself is acceptable, so a bad request
-      // is not a new conversation. It was already counted as a request above.
-      const wait = await limits.takeConversation(who.session, request, who.key);
-      if (wait !== undefined) return tooMany("new conversations", wait);
-      conversation = await store.create(who.key);
-    }
-    const lockToken = await lock.acquire(conversation.id, conversation.owner, lockTtlMs);
-    if (!lockToken) {
+    // Locked before beforeTurn, so the hook's work (spending a one-time code,
+    // say) is never done for a message then refused as busy.
+    let lockToken = conversation
+      ? await lock.acquire(conversation.id, conversation.owner, lockTtlMs)
+      : undefined;
+    if (conversation && !lockToken) {
       return json(409, { ok: false, error: "Wait for the current reply to finish." });
     }
-    return streamTurn({
-      conversation,
-      session: who.session,
-      request,
-      input,
-      lockToken,
-    });
+    let handedOver = false;
+    try {
+      let input: TurnInput = {
+        kind: "message",
+        text,
+        ...(page ? { page: page as string } : {}),
+      };
+      const taken = await config.beforeTurn?.({
+        text,
+        ...(page ? { page: page as string } : {}),
+        ...(conversationId !== undefined
+          ? { conversationId: conversationId as string }
+          : {}),
+        session: who.session,
+        request,
+      });
+      if (taken && "response" in taken) return taken.response;
+      if (taken && "event" in taken) {
+        const { type, data } = taken.event;
+        if (!EVENT_TYPE.test(type) || RESERVED_EVENTS.includes(type)) {
+          throw new Error(`beforeTurn: event type "${type}" is not allowed`);
+        }
+        input = { kind: "event", type, ...(data !== undefined ? { data } : {}) };
+      } else if (taken && "text" in taken) {
+        text = taken.text.trim();
+        if (!text || text.length > maxMessageLength) return tooLong();
+        input = { ...input, text };
+      }
+
+      if (!conversation) {
+        // Counted only once the message itself is acceptable, so a bad request
+        // is not a new conversation. It was already counted as a request above.
+        const wait = await limits.takeConversation(who.session, request, who.key);
+        if (wait !== undefined) return tooMany("new conversations", wait);
+        conversation = await store.create(who.key);
+        // A new conversation: nothing else can hold its lock yet.
+        lockToken = await lock.acquire(conversation.id, conversation.owner, lockTtlMs);
+        if (!lockToken) {
+          return json(409, { ok: false, error: "Wait for the current reply to finish." });
+        }
+      }
+      const response = streamTurn({
+        conversation,
+        session: who.session,
+        request,
+        input,
+        lockToken: lockToken!,
+      });
+      handedOver = true;
+      return response;
+    } finally {
+      if (lockToken && !handedOver) {
+        await lock
+          .release(conversation!.id, lockToken)
+          .catch((error: unknown) => config.onError?.(error, request));
+      }
+    }
   }
 
   /** The person's answer on a confirm card: runs the asked tool on yes, then a turn. */
@@ -902,7 +922,8 @@ export function createAgent<Session>(config: AgentConfig<Session>): Agent<Sessio
       const turn = new MissionTurn(mission, saved, facts);
       const step =
         turn.record.active && !turn.finished ? turn.progress().current : undefined;
-      const idles = turn.record.idles ?? 0;
+      // Nudges count for one step: a step the host moved on to starts at its first.
+      const idles = step === turn.record.lastStep ? (turn.record.idles ?? 0) : 0;
       if (!step || idles >= MAX_IDLES) return json(200, { ok: true, nudged: false });
       turn.record.idles = idles + 1;
       const putOff = idles + 1 === MAX_IDLES;

@@ -422,7 +422,13 @@ export class MissionTurn<Session> {
       }
     }
     const read = this.prepared.config.readFirst?.(text, this.record.state);
-    if (read && typeof read === "object") this.change(read);
+    if (read && typeof read === "object") {
+      // A final field the reader also found is left out, so the rest still applies.
+      const locked = lockedFields(this.prepared, this.progress());
+      this.change(
+        Object.fromEntries(Object.entries(read).filter(([key]) => !locked.has(key))),
+      );
+    }
     return waiting && { question: waiting, ...(answer !== undefined ? { answer } : {}) };
   }
 

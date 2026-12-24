@@ -65,6 +65,6 @@
   "devDependencies": {
     "@electric-sql/pglite": "^0.6.3",
     "@renderyes/site-sdk": "workspace:*",
-    "ai": "^7.1.4"
+    "ai": "^7.1.16"
   }
 }

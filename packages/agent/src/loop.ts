@@ -50,6 +50,8 @@ export interface AgentToolContext<Session> {
 export interface AgentToolOutcome {
   /** What the model sees. */
   result: unknown;
+  /** The tool ran but what it did failed: recorded and shown as not ok. */
+  failed?: boolean;
   /** What the visitor sees, drawn in the thread. */
   cards?: AgentCard[];
 }
@@ -201,7 +203,11 @@ export async function runTurn<Session>(
   const send = (event: Record<string, unknown> & { type: AgentEvent["type"] }) =>
     emit({ ...event, runId, timestamp: Date.now() } as AgentEvent);
   const save = (messages: AgentMessage[]) =>
-    store.append(conversation.id, conversation.owner, messages);
+    store.append(
+      conversation.id,
+      conversation.owner,
+      messages.map((message) => ({ ...message, turnId: runId })),
+    );
 
   const { input, mission } = turn;
   // A waiting question or the host's reader gets the message before the model.
@@ -539,7 +545,12 @@ async function runTool<Session>(
       limit,
     );
     return {
-      result: { id: call.id, name: call.name, ok: true, output: outcome.result ?? null },
+      result: {
+        id: call.id,
+        name: call.name,
+        ok: outcome.failed !== true,
+        output: outcome.result ?? null,
+      },
       cards: outcome.cards ?? [],
     };
   } catch (error) {

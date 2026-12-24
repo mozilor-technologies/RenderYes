@@ -52,10 +52,11 @@ function setup({ model, rounds = [], ...options }) {
   const store = createMemoryConversationStore();
   const errors = [];
   const feed = [];
+  const runner = model ?? scriptedRunner(rounds);
   const agent = createAgent({
     mode: "free",
     instructions: "Help.",
-    model: model ?? scriptedRunner(rounds),
+    model: runner,
     store,
     resolveSession: (request) => ({ user: request.headers.get("x-user") ?? "ana" }),
     conversationKey: (session) => session.user,
@@ -63,7 +64,7 @@ function setup({ model, rounds = [], ...options }) {
     onTurn: (record) => feed.push(record),
     ...options,
   });
-  return { agent, store, errors, feed };
+  return { agent, store, errors, feed, model: runner };
 }
 
 const request = (path, body, user = "ana") =>
@@ -466,9 +467,15 @@ test("updateState changes the mission outside a turn, checked and seen by open t
   );
 });
 
-test("updateState waits its turn and closes with the mission", async () => {
+test("updateState waits its turn, and the host may still change a finished mission", async () => {
   const model = hangingRunner([[HANG]]);
-  const { agent, store } = setup({ mode: "mission", mission, model });
+  const final = {
+    ...mission,
+    steps: mission.steps.map((step) =>
+      step.id === "plan" ? { ...step, fields: ["plan"], final: true } : step,
+    ),
+  };
+  const { agent, store } = setup({ mode: "mission", mission: final, model });
   const session = { user: "ana" };
   const response = await agent.handle(request("turn", { text: "hello" }));
   await model.reached;
@@ -486,16 +493,16 @@ test("updateState waits its turn and closes with the mission", async () => {
     (await agent.updateState({ conversationId: id, session, changes: all })).ok,
     true,
   );
-  assert.equal(
-    (
-      await agent.updateState({
-        conversationId: id,
-        session,
-        changes: { theme: "light" },
-      })
-    ).reason,
-    "finished",
-  );
+  // The host's own code may change a final step's field, and clearing a field
+  // does not undo a finished mission.
+  const later = await agent.updateState({
+    conversationId: id,
+    session,
+    changes: { plan: "team", theme: null },
+  });
+  assert.equal(later.ok, true);
+  assert.equal(later.progress.complete, true);
+  assert.equal((await store.load(id, "ana")).mission.state.plan, "team");
   // Free mode has no mission to change.
   const free = setup({});
   assert.equal(
@@ -528,4 +535,243 @@ test("updateState answers a question waiting on the field it sets", async () => 
     await agent.handle(request("turn", { conversationId: id, text: "free" })),
   );
   assert.equal((await store.load(id, "ana")).mission.state.plan, "team");
+});
+
+// A press on a card of the host's own, and how it lands in the thread.
+
+const reviewCard = (answer) => ({
+  id: "review",
+  surfaceId: "review",
+  messages: answer ? [{ answer }] : [],
+  pinned: false,
+});
+const showReview = {
+  name: "show_review",
+  description: "Show the review card.",
+  inputSchema: { type: "object" },
+  run: () => ({ result: { shown: true }, cards: [reviewCard()] }),
+};
+
+async function withReviewCard(rounds = [], options = {}) {
+  const env = setup({
+    mode: "mission",
+    mission,
+    tools: [showReview],
+    rounds: [[call("c1", "show_review", {})], [text("Here it is.")], ...rounds],
+    ...options,
+  });
+  await eventsOf(await env.agent.handle(request("turn", { text: "team acme" })));
+  const { id } = await env.store.latest("ana");
+  return { ...env, id, session: { user: "ana" } };
+}
+
+test("a press saves under the lock, keeps its card in the thread, and replies only when asked", async () => {
+  const { agent, store, id, session, model } = await withReviewCard([
+    [text("Saved, thanks.")],
+  ]);
+  const callsBefore = model.calls.length;
+
+  // A row's Save: no reply, the card is redrawn in place, nothing else runs.
+  const seen = [];
+  const saved = await agent.press({
+    conversationId: id,
+    session,
+    cardId: "review",
+    changes: (state) => {
+      seen.push(state.team);
+      return { changes: { plan: "team" } };
+    },
+    cards: [reviewCard("plan saved")],
+  });
+  assert.equal(saved.ok, true);
+  assert.equal(saved.reply, undefined);
+  assert.deepEqual(seen, ["acme"], "the rules read the state under the lock");
+  assert.equal((await store.load(id, "ana")).mission.state.plan, "team");
+  const restored = await restore(agent, id);
+  const cards = restored.items.filter((item) => item.role === "card");
+  assert.equal(cards.length, 1, "the revised card takes the first one's place");
+  assert.deepEqual(cards[0].card.messages, [{ answer: "plan saved" }]);
+  assert.equal(model.calls.length, callsBefore, "a press without an event runs no model");
+
+  // The host's rules can refuse, with its own code and words.
+  const refused = await agent.press({
+    conversationId: id,
+    session,
+    cardId: "review",
+    changes: () => ({
+      refuse: { code: "laws", message: "US laws need a Box.", status: 422 },
+    }),
+  });
+  assert.deepEqual(refused, {
+    ok: false,
+    reason: "refused",
+    code: "laws",
+    message: "US laws need a Box.",
+    status: 422,
+  });
+
+  // "Looks good": no field changes, the card closes, and the agent replies.
+  const looksGood = await agent.press({
+    conversationId: id,
+    session,
+    cardId: "review",
+    closes: ["review"],
+    cards: [reviewCard("Looks good")],
+    event: { type: "review_accepted" },
+  });
+  assert.equal(looksGood.ok, true);
+  const events = await eventsOf(looksGood.reply);
+  assert.equal(types(events).at(-1), "RUN_FINISHED");
+  assert.ok(events.some((event) => event.type === "CARD" && event.card.pinned));
+
+  // A closed card, and one never shown, are stale.
+  for (const cardId of ["review", "nowhere"]) {
+    assert.equal(
+      (await agent.press({ conversationId: id, session, cardId })).reason,
+      "stale",
+    );
+  }
+  // Another person's session cannot press here, and a reserved event is refused.
+  assert.equal(
+    (await agent.press({ conversationId: id, session: { user: "bo" }, cardId: "review" }))
+      .reason,
+    "not-found",
+  );
+  assert.equal(
+    (
+      await agent.press({
+        conversationId: id,
+        session,
+        cardId: "review",
+        event: { type: "idle" },
+      })
+    ).reason,
+    "invalid",
+  );
+});
+
+test("a press waits for a running turn, and a reply that fails leaves the press saved", async () => {
+  const model = hangingRunner([
+    [call("c1", "show_review", {})],
+    [text("Here it is.")],
+    [HANG],
+  ]);
+  const env = setup({ mode: "mission", mission, tools: [showReview], model });
+  await eventsOf(await env.agent.handle(request("turn", { text: "hello" })));
+  const { id } = await env.store.latest("ana");
+  const session = { user: "ana" };
+  const running = env.agent.handle(request("turn", { conversationId: id, text: "more" }));
+  await model.reached;
+  assert.equal(
+    (await env.agent.press({ conversationId: id, session, cardId: "review" })).reason,
+    "busy",
+  );
+  await env.agent.handle(request("stop", { conversationId: id }));
+  await (await running).text();
+
+  // The model has no rounds left, so the reply fails: the press is still saved.
+  const pressed = await env.agent.press({
+    conversationId: id,
+    session,
+    cardId: "review",
+    changes: { plan: "free" },
+    event: { type: "plan_chosen" },
+  });
+  assert.equal(pressed.ok, true);
+  const events = await eventsOf(pressed.reply);
+  assert.equal(types(events).at(-1), "RUN_ERROR");
+  assert.equal((await env.store.load(id, "ana")).mission.state.plan, "free");
+});
+
+test("the restored thread says which turn each item came from, and which tools it ran", async () => {
+  const failing = {
+    name: "create_account",
+    description: "Create the account.",
+    inputSchema: { type: "object" },
+    run: () => ({ result: { error: "Email taken." }, failed: true }),
+  };
+  const { agent, store } = setup({
+    tools: [failing],
+    rounds: [[call("c1", "create_account", {})], [text("That email is taken.")]],
+  });
+  await eventsOf(await agent.handle(request("turn", { text: "sign me up" })));
+  const { id } = await store.latest("ana");
+  const restored = await restore(agent, id);
+  const turnId = restored.turns[0].turnId;
+  assert.ok(restored.items.every((item) => item.turnId === turnId));
+  assert.deepEqual(restored.turns[0].tools, [{ name: "create_account", ok: false }]);
+});
+
+// Idle nudges: the page says the person went quiet; the server decides.
+
+const idle = (conversationId, user = "ana") => request("idle", { conversationId }, user);
+
+test("idle asks the open step again, then puts it off, then waits for the person", async () => {
+  const { agent, store, model } = setup({
+    mode: "mission",
+    mission: { ...mission, idle: true },
+    rounds: [
+      [text("Which plan?")],
+      [text("Still there? Which plan would you like?")],
+      [text("Let's leave that for later. Light or dark?")],
+      [text("Sure.")],
+      [text("Which theme?")],
+    ],
+  });
+  await eventsOf(await agent.handle(request("turn", { text: "team acme" })));
+  const { id } = await store.latest("ana");
+
+  const first = await eventsOf(await agent.handle(idle(id)));
+  assert.equal(types(first).at(-1), "RUN_FINISHED");
+  assert.match(model.calls[1].instructions, /quiet since your last reply.*"Plan"/);
+
+  const second = await eventsOf(await agent.handle(idle(id)));
+  assert.match(model.calls[2].instructions, /"Plan".*left for later/);
+  const progress = second.filter((e) => e.type === "MISSION_PROGRESS").at(-1).progress;
+  assert.equal(progress.steps.find((step) => step.id === "plan").status, "put-off");
+  assert.equal(progress.current, "theme");
+
+  // A third nudge in the same quiet spell does nothing, and costs no model call.
+  assert.deepEqual(await (await agent.handle(idle(id))).json(), {
+    ok: true,
+    nudged: false,
+  });
+  assert.equal(model.calls.length, 3);
+
+  // Once the person writes, nudges start over.
+  await eventsOf(await agent.handle(request("turn", { conversationId: id, text: "ok" })));
+  await eventsOf(await agent.handle(idle(id)));
+  assert.equal(model.calls.length, 5);
+});
+
+test("idle is opt-in, owned, refused while a turn runs, and never puts off a step that says no", async () => {
+  const off = setup({ mode: "mission", mission, rounds: [[text("hi")]] });
+  await eventsOf(await off.agent.handle(request("turn", { text: "hi" })));
+  const { id: offId } = await off.store.latest("ana");
+  assert.equal((await off.agent.handle(idle(offId))).status, 404);
+
+  const model = hangingRunner([[text("Which plan?")], [text("Plan?")], [HANG]]);
+  const kept = {
+    ...mission,
+    idle: true,
+    steps: mission.steps.map((step) =>
+      step.id === "plan" ? { ...step, canPutOff: false } : step,
+    ),
+  };
+  const { agent, store } = setup({ mode: "mission", mission: kept, model });
+  await eventsOf(await agent.handle(request("turn", { text: "team acme" })));
+  const { id } = await store.latest("ana");
+  assert.equal((await agent.handle(idle(id, "bo"))).status, 404);
+  await eventsOf(await agent.handle(idle(id)));
+  assert.deepEqual(await (await agent.handle(idle(id))).json(), {
+    ok: true,
+    nudged: false,
+  });
+  assert.deepEqual((await store.load(id, "ana")).mission.putOff, []);
+
+  const running = agent.handle(request("turn", { conversationId: id, text: "hm" }));
+  await model.reached;
+  assert.equal((await agent.handle(idle(id))).status, 409);
+  await agent.handle(request("stop", { conversationId: id }));
+  await (await running).text();
 });

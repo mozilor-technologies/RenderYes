@@ -1451,6 +1451,14 @@ Export is fire-and-forget: a tracing backend that is down, slow, or
 misconfigured cannot fail a compose or delay a visitor, and an observer that
 throws is caught and logged.
 
+**The agent's turns, too.** `@renderyes/agent` takes the same observer as its
+`onModelCall`: each model call of a conversation turn is a `chat` span, a turn
+is one trace (`traceIdForTurn`), and the conversation is Langfuse's session.
+`tracing.turn(record)` from the agent's `onTurn` adds the turn's outcome and
+steps, and `tracing.annotate(...)` adds your own events to a turn's trace. The
+agent's `captureModelPrompts` works like the server's below. See the agent's
+README, "Tracing".
+
 **Prompts are withheld by default.** `ModelCallEvent` carries no prompt or
 completion text unless you set `captureModelPrompts: true`. Turning on
 tracing must not quietly start shipping content to a third party: the user

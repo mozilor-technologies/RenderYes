@@ -154,6 +154,8 @@ test("the AI SDK runner turns the SDK's stream into text, tool calls and usage",
       type: "finish",
       usage: { inputTokens: 7, outputTokens: 3 },
       modelId: "mock-model-id",
+      // The SDK's provider name ("mock-provider"), up to its first dot: for tracing.
+      providerId: "mock-provider",
     },
   ]);
   assert.equal(prompt.tools?.[0]?.name, "lookup");

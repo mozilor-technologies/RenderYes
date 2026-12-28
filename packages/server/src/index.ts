@@ -255,10 +255,13 @@ export {
 
 export {
   createOtlpModelObserver,
+  traceIdForTurn,
   type ModelCallEvent,
   type ModelCallObserver,
   type OtlpModelObserver,
   type OtlpObserverConfig,
+  type TraceAnnotation,
+  type TraceTurn,
 } from "./observability.js";
 
 /**

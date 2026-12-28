@@ -42,6 +42,12 @@ export {
   type WakeInput,
   type WakeRefusal,
 } from "./http.js";
+/** Tracing: the trace id of a turn, and the event the agent's onModelCall receives. */
+export {
+  traceIdForTurn,
+  type ModelCallEvent,
+  type ModelCallObserver,
+} from "@renderyes/server/observability";
 export {
   ROUND_CAP_REPLY,
   trimHistory,

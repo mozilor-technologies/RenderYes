@@ -33,6 +33,11 @@
       "import": "./dist/node.js",
       "default": "./dist/node.js"
     },
+    "./observability": {
+      "types": "./dist/observability.d.ts",
+      "import": "./dist/observability.js",
+      "default": "./dist/observability.js"
+    },
     "./package.json": "./package.json"
   },
   "files": [

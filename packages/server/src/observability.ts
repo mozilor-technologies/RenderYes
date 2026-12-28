@@ -30,8 +30,25 @@ export interface ModelCallEvent {
    * What the call was for. `classify` is a System One decision — the
    * pre-planner classifier asked which capability answers a prompt — emitted
    * beside the `plan` event of the same attempt under the same trace id.
+   * `chat` is one round of `@renderyes/agent`'s conversation loop: a turn is
+   * one trace, each model call in it one span (`traceIdForTurn`).
    */
-  operation: "plan" | "classify";
+  operation: "plan" | "classify" | "chat";
+  /**
+   * The conversation a `chat` call belongs to, so a backend can group a
+   * conversation's turns (Langfuse's session). An opaque id, never the person.
+   */
+  sessionId?: string;
+  /**
+   * The tools the model asked for in this call. Names always; `input` only
+   * with `captureModelPrompts`, as it can hold what the person typed.
+   */
+  toolCalls?: Array<{ name: string; input?: unknown }>;
+  /**
+   * The conversation as the model saw it, for a `chat` call, only with
+   * `captureModelPrompts`. `systemPrompt` carries the instructions.
+   */
+  messages?: unknown[];
   /**
    * Shared by every model call in one compose, so a repair loop reads as one
    * trace with three spans rather than three unrelated calls. This is the
@@ -86,15 +103,52 @@ export function newTraceId(): string {
   return globalThis.crypto.randomUUID().replace(/-/g, "");
 }
 
+/**
+ * The trace id of an agent turn, from its turn id (`run-<uuid>`): the same id
+ * every time, so the turn's model calls, its end and anything the host adds
+ * (`annotate`) land in one trace. Any other id is hashed to 32 hex characters.
+ */
+export function traceIdForTurn(turnId: string): string {
+  const hex = turnId.replace(/^run-/, "").replace(/-/g, "").toLowerCase();
+  if (/^[0-9a-f]{32}$/.test(hex)) return hex;
+  // FNV-1a over the id, four times with different seeds: stable and dependency-free.
+  let out = "";
+  for (let seed = 0; seed < 4; seed += 1) {
+    let hash = 0x811c9dc5 ^ seed;
+    for (let index = 0; index < turnId.length; index += 1) {
+      hash ^= turnId.charCodeAt(index);
+      hash = Math.imul(hash, 0x01000193);
+    }
+    out += (hash >>> 0).toString(16).padStart(8, "0");
+  }
+  return out;
+}
+
 /** 16 lowercase hex characters, as OTLP requires for a span id. */
 function newSpanId(): string {
   return globalThis.crypto.randomUUID().replace(/-/g, "").slice(0, 16);
 }
 
-type OtlpValue = { stringValue: string } | { intValue: string } | { boolValue: boolean };
+type OtlpValue =
+  | { stringValue: string }
+  | { intValue: string }
+  | { boolValue: boolean }
+  | { arrayValue: { values: Array<{ stringValue: string }> } };
 
-function attr(key: string, value: string | number | boolean | undefined) {
+function attr(
+  key: string,
+  value: string | number | boolean | string[] | undefined,
+): Array<{ key: string; value: OtlpValue }> {
   if (value === undefined) return [];
+  if (Array.isArray(value)) {
+    if (value.length === 0) return [];
+    return [
+      {
+        key,
+        value: { arrayValue: { values: value.map((one) => ({ stringValue: one })) } },
+      },
+    ];
+  }
   const otlp: OtlpValue =
     typeof value === "number"
       ? { intValue: String(Math.round(value)) }
@@ -102,6 +156,23 @@ function attr(key: string, value: string | number | boolean | undefined) {
         ? { boolValue: value }
         : { stringValue: value };
   return [{ key, value: otlp }];
+}
+
+/** The longest captured text kept in one attribute: a span is not a transcript store. */
+const LONGEST_ATTRIBUTE = 20_000;
+
+/** JSON for a captured value, cut to LONGEST_ATTRIBUTE. */
+function captured(value: unknown): string | undefined {
+  if (value === undefined) return undefined;
+  let json: string;
+  try {
+    json = typeof value === "string" ? value : JSON.stringify(value);
+  } catch {
+    json = String(value);
+  }
+  return json.length > LONGEST_ATTRIBUTE
+    ? `${json.slice(0, LONGEST_ATTRIBUTE)}… [${json.length - LONGEST_ATTRIBUTE} more characters]`
+    : json;
 }
 
 /**
@@ -186,11 +257,61 @@ export interface OtlpObserverConfig {
   fetchImpl?: typeof fetch;
   /** Called when an export fails. Defaults to a single `console.warn`. */
   onExportError?: (error: unknown) => void;
+  /**
+   * `deployment.environment` on the resource and Langfuse's environment on
+   * every span: production, staging, local. Lower-case letters, digits, `-`
+   * and `_`.
+   */
+  environment?: string;
+  /** Tags on every trace this observer sends (Langfuse's trace tags): a test run's name, say. */
+  tags?: string[];
+}
+
+/**
+ * Something the host adds to a trace beside the model calls: a guardrail that
+ * answered without the model, a rule that fired, a retry. Shape and names
+ * only, like the rest; never the person's words unless the host puts them
+ * there itself.
+ */
+export interface TraceAnnotation {
+  traceId: string;
+  name: string;
+  /** Epoch milliseconds. Defaults to now. */
+  at?: number;
+  sessionId?: string;
+  attributes?: Record<string, string | number | boolean | string[]>;
+  /** Marks the annotation as a warning or an error in the backend. */
+  level?: "info" | "warning" | "error";
+}
+
+/**
+ * The end of an agent turn, as `@renderyes/agent`'s `onTurn` reports it (its
+ * `TurnTelemetry` fits): outcome, steps and totals. No content.
+ */
+export interface TraceTurn {
+  turnId: string;
+  conversationId: string;
+  startedAt: number;
+  endedAt: number;
+  outcome: string;
+  trigger?: string;
+  stepBefore?: string;
+  stepAfter?: string;
+  stuck?: boolean;
+  visitorLeft?: boolean;
+  inputTokens?: number;
+  outputTokens?: number;
+  modelCalls?: unknown[];
+  toolCalls?: Array<{ name: string; ok?: boolean }>;
 }
 
 export interface OtlpModelObserver {
-  /** Pass to `ViewServerConfig.onModelCall`. */
+  /** Pass to `ViewServerConfig.onModelCall`, or to the agent's `onModelCall`. */
   observe: ModelCallObserver;
+  /** Adds the host's own event to a trace (`traceIdForTurn` for an agent turn). */
+  annotate: (annotation: TraceAnnotation) => void;
+  /** The turn's end as one span over the whole turn: pass the agent's `onTurn` record. */
+  turn: (record: TraceTurn) => void;
   /** Sends anything buffered. Await before exit so a batch isn't lost. */
   flush: () => Promise<void>;
 }
@@ -224,6 +345,7 @@ export function createOtlpModelObserver(config: OtlpObserverConfig): OtlpModelOb
             attributes: [
               ...attr("service.name", config.serviceName ?? "renderyes"),
               ...attr("telemetry.sdk.name", "renderyes"),
+              ...attr("deployment.environment", config.environment),
             ],
           },
           scopeSpans: [{ scope: { name: "@renderyes/server" }, spans }],
@@ -264,12 +386,89 @@ export function createOtlpModelObserver(config: OtlpObserverConfig): OtlpModelOb
     timer.unref?.();
   }
 
+  /** What every span carries: the environment and the observer's tags. */
+  const common = (sessionId: string | undefined) => [
+    ...attr("langfuse.environment", config.environment),
+    ...attr("langfuse.trace.tags", config.tags),
+    ...attr("session.id", sessionId),
+    ...attr("langfuse.session.id", sessionId),
+  ];
+  const push = (span: unknown) => {
+    buffer.push(span);
+    if (buffer.length >= maxBatchSize) void flush();
+    else scheduleFlush();
+  };
+  const nano = (ms: number) => (BigInt(Math.round(ms)) * 1_000_000n).toString();
+  const FAILED_OUTCOMES = new Set(["failed", "model-error", "timeout"]);
+
   return {
     flush,
+    annotate(annotation) {
+      const at = annotation.at ?? Date.now();
+      push({
+        traceId: annotation.traceId,
+        spanId: newSpanId(),
+        // `kind: 1` is INTERNAL — something this process did, not a call out.
+        kind: 1,
+        name: annotation.name,
+        startTimeUnixNano: nano(at),
+        endTimeUnixNano: nano(at),
+        attributes: [
+          ...common(annotation.sessionId),
+          ...attr("langfuse.observation.type", "event"),
+          ...attr(
+            "langfuse.observation.level",
+            annotation.level
+              ? annotation.level.toUpperCase().replace("INFO", "DEFAULT")
+              : undefined,
+          ),
+          ...Object.entries(annotation.attributes ?? {}).flatMap(([key, value]) =>
+            attr(key, value),
+          ),
+        ],
+        status:
+          annotation.level === "error"
+            ? { code: 2, message: annotation.name }
+            : { code: 1 },
+      });
+    },
+    turn(record) {
+      const failed = FAILED_OUTCOMES.has(record.outcome);
+      push({
+        traceId: traceIdForTurn(record.turnId),
+        spanId: newSpanId(),
+        kind: 1,
+        name: `turn ${record.outcome}`,
+        startTimeUnixNano: nano(record.startedAt),
+        endTimeUnixNano: nano(Math.max(record.endedAt, record.startedAt)),
+        attributes: [
+          ...common(record.conversationId),
+          ...attr("langfuse.trace.name", "agent turn"),
+          ...attr("renderyes.turn_id", record.turnId),
+          ...attr("renderyes.outcome", record.outcome),
+          ...attr("renderyes.trigger", record.trigger),
+          ...attr("renderyes.step_before", record.stepBefore),
+          ...attr("renderyes.step_after", record.stepAfter),
+          ...attr("renderyes.stuck", record.stuck),
+          ...attr("renderyes.visitor_left", record.visitorLeft),
+          ...attr("gen_ai.usage.input_tokens", record.inputTokens),
+          ...attr("gen_ai.usage.output_tokens", record.outputTokens),
+          ...attr("renderyes.model_calls", record.modelCalls?.length),
+          ...attr(
+            "renderyes.tools",
+            record.toolCalls?.map(
+              (tool) => `${tool.name}${tool.ok === false ? " (failed)" : ""}`,
+            ),
+          ),
+        ],
+        status: failed ? { code: 2, message: record.outcome } : { code: 1 },
+      });
+    },
     observe(event) {
       const startNano = BigInt(Math.round(event.startedAt)) * 1_000_000n;
       const endNano = startNano + BigInt(Math.round(event.durationMs)) * 1_000_000n;
-      buffer.push({
+      const chat = event.operation === "chat";
+      push({
         traceId: event.traceId,
         spanId: newSpanId(),
         // `kind: 3` is CLIENT — this process calling out to a model service.
@@ -290,21 +489,58 @@ export function createOtlpModelObserver(config: OtlpObserverConfig): OtlpModelOb
           ...attr("renderyes.attempt", event.attempt),
           ...attr("renderyes.http_calls", event.httpCalls),
           ...attr("renderyes.catalog_id", event.catalogId),
-          ...attr(
-            "gen_ai.prompt",
-            event.systemPrompt
-              ? `${event.systemPrompt}\n\n${event.userPrompt ?? ""}`
-              : event.userPrompt,
-          ),
-          ...attr("gen_ai.completion", event.completion),
+          // A planner call's prompt and completion as plain text; a chat round's go
+          // in Langfuse's input and output below, as structured JSON and cut to size.
+          ...(chat
+            ? []
+            : [
+                ...attr(
+                  "gen_ai.prompt",
+                  event.systemPrompt
+                    ? `${event.systemPrompt}\n\n${event.userPrompt ?? ""}`
+                    : event.userPrompt,
+                ),
+                ...attr("gen_ai.completion", event.completion),
+              ]),
           ...attr("error.message", event.error),
           ...classificationAttributes(event.classification),
+          ...common(event.sessionId),
+          ...attr(
+            "renderyes.tool_calls",
+            event.toolCalls?.map((call) => call.name),
+          ),
+          // An agent round, in Langfuse's own words: a generation whose input is
+          // the conversation and whose output is the reply and the tools it asked for.
+          ...(chat
+            ? [
+                ...attr("langfuse.trace.name", "agent turn"),
+                ...attr("langfuse.observation.type", "generation"),
+                ...attr(
+                  "langfuse.observation.input",
+                  event.messages
+                    ? captured({
+                        instructions: event.systemPrompt,
+                        messages: event.messages,
+                      })
+                    : undefined,
+                ),
+                ...attr(
+                  "langfuse.observation.output",
+                  event.completion !== undefined
+                    ? captured({
+                        text: event.completion,
+                        ...(event.toolCalls?.length
+                          ? { toolCalls: event.toolCalls }
+                          : {}),
+                      })
+                    : undefined,
+                ),
+              ]
+            : []),
         ],
         status:
           event.outcome === "ok" ? { code: 1 } : { code: 2, message: event.error ?? "" },
       });
-      if (buffer.length >= maxBatchSize) void flush();
-      else scheduleFlush();
     },
   };
 }

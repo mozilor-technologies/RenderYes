@@ -374,6 +374,49 @@ with tokens, tool calls with inputs and outputs, and the error for the owner.
   called before each read, and a read is refused if it throws.
 - `store.deleteBefore(time)` is retention.
 
+## Tracing
+
+`onModelCall(event)` fires once per model call, so you can read what each
+round of a turn cost and how long it took. A turn is one trace: every event
+of a turn carries the same `traceId` (`traceIdForTurn(turnId)`), and
+`sessionId` is the conversation. Each event has the model, provider, round
+(`attempt`), tokens, time, outcome and the names of the tools the model asked
+for.
+
+To send it to Langfuse, or any OpenTelemetry collector, use the exporter from
+`@renderyes/server`:
+
+```ts
+import { createOtlpModelObserver } from "@renderyes/server";
+
+const tracing = createOtlpModelObserver({
+  endpoint: "https://cloud.langfuse.com/api/public/otel/v1/traces",
+  headers: {
+    authorization: "Basic " + Buffer.from(`${publicKey}:${secretKey}`).toString("base64"),
+    "x-langfuse-ingestion-version": "4",
+  },
+  environment: "production",
+});
+
+createAgent({
+  // ...
+  onModelCall: tracing.observe,
+  onTurn: (record) => tracing.turn(record), // the turn's outcome and steps, in the same trace
+});
+```
+
+- **No words by default.** The instructions, the conversation as the model saw
+  it, the reply and the tools' inputs are added only with
+  `captureModelPrompts: true`. They hold the person's own words and your
+  instructions; turning tracing on never turns that on.
+- **Your own events in the same trace.** Every model call gets its `turnId`
+  (`ModelRunInput.turnId`), so a runner that wraps the model, a guard that
+  answers some messages itself say, can add to the turn's trace:
+  `tracing.annotate({ traceId: traceIdForTurn(turnId), name: "guardrail hit" })`.
+- **Safe to leave on.** An observer that throws is reported to `onError`; the
+  turn goes on. The exporter is fire-and-forget: a backend that is down or slow
+  never delays a reply.
+
 ## Production
 
 The defaults keep everything in one process's memory. For more:

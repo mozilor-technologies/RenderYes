@@ -37,6 +37,9 @@ export function aiSdkRunner(
       });
 
       let modelId: string | undefined;
+      // The SDK names a provider "openai.chat" or "anthropic.messages": the first part is the provider.
+      const providerId =
+        typeof model === "string" ? undefined : model.provider?.split(".")[0];
       for await (const part of result.fullStream) {
         switch (part.type) {
           case "finish-step":
@@ -65,6 +68,7 @@ export function aiSdkRunner(
                 outputTokens: part.totalUsage.outputTokens ?? 0,
               },
               ...(modelId ? { modelId } : {}),
+              ...(providerId ? { providerId } : {}),
             };
             break;
         }

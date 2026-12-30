@@ -4,6 +4,18 @@ All twelve public `@renderyes/*` packages release together at one version.
 [Changesets](https://github.com/changesets/changesets) generates per-package
 changelogs from the changeset files committed with each pull request.
 
+## 0.8.0
+
+The agent's model calls can now be traced. `createAgent` takes `onModelCall`,
+called once per model call of a turn: the turn is the trace and the
+conversation its session, with the model, provider, tokens, time, outcome and
+the tools the model asked for. `createOtlpModelObserver` sends them to Langfuse
+or any OTLP backend through the server's exporter, so the agent's turns and the
+server's calls appear together. No instructions, conversation, reply or tool
+input leave unless `captureModelPrompts: true`, as on the server. The
+observability module is also exported on its own, as
+`@renderyes/server/observability`. See each package's changelog for details.
+
 ## 0.7.0
 
 The agent gives its host more control around a turn. `POST /stop` ends a

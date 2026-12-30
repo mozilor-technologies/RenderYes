@@ -1,5 +1,12 @@
 # @renderyes/data-runtime
 
+## 0.8.0
+
+### Patch Changes
+
+- @renderyes/capability-catalog@0.8.0
+  - @renderyes/core@0.8.0
+
 ## 0.7.0
 
 ### Patch Changes

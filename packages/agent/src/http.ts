@@ -27,6 +27,7 @@
  * browser waits for the first to finish.
  */
 import type { ViewHttpCorsOptions } from "@renderyes/server";
+import type { ModelCallObserver } from "@renderyes/server/observability";
 import {
   createMemoryEventChannel,
   createMemoryTurnLock,
@@ -127,6 +128,22 @@ export interface AgentConfig<Session> {
    */
   onTurn?: (record: TurnTelemetry) => void | Promise<void>;
   turnTelemetryContent?: boolean;
+  /**
+   * Tracing, once per model call: the turn is the trace (`traceIdForTurn`),
+   * the conversation its session, with the model, tokens, time, outcome and
+   * the names of the tools it asked for. Pass `createOtlpModelObserver(...)
+   * .observe` from `@renderyes/server` to send it to Langfuse or any
+   * OpenTelemetry collector. An observer that throws is reported to `onError`;
+   * the turn is unaffected.
+   */
+  onModelCall?: ModelCallObserver;
+  /**
+   * Adds the instructions, the conversation as the model saw it, the reply and
+   * the tools' inputs to each `onModelCall` event. Off by default and never
+   * implied by `onModelCall`: they hold the person's own words and your
+   * instructions, which you may have promised not to send to a third party.
+   */
+  captureModelPrompts?: boolean;
   /** Turns the owner's admin routes on. Without it they answer 404. */
   requireAdmin?: (request: Request) => boolean | Promise<boolean>;
   /**
@@ -484,6 +501,12 @@ export function createAgent<Session>(config: AgentConfig<Session>): Agent<Sessio
           turnTimeoutMs,
           reportError,
           spend,
+          ...(config.onModelCall
+            ? {
+                onModelCall: config.onModelCall,
+                captureModelPrompts: config.captureModelPrompts === true,
+              }
+            : {}),
           ...(config.confirmCard ? { confirmCard: config.confirmCard } : {}),
         },
         prepared,

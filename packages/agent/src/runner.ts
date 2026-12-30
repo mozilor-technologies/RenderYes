@@ -72,6 +72,8 @@ export type ModelPart =
       usage: { inputTokens: number; outputTokens: number };
       /** Which model answered, when the provider says. */
       modelId?: string;
+      /** Which provider answered (openai, anthropic, ...), when the runner knows. For tracing. */
+      providerId?: string;
     };
 
 export interface ModelRunInput {
@@ -79,6 +81,11 @@ export interface ModelRunInput {
   messages: AgentMessage[];
   tools: ModelToolSpec[];
   signal: AbortSignal;
+  /**
+   * The turn this call belongs to. A runner that wraps the model can tie its
+   * own trace events to the turn's trace with `traceIdForTurn(turnId)`.
+   */
+  turnId?: string;
 }
 
 export interface ModelRunner {

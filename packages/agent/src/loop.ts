@@ -24,6 +24,7 @@ import type { ErrorObject, ValidateFunction } from "ajv";
 import Ajv2020 from "ajv/dist/2020.js";
 import type { AgentCard, AgentEvent } from "./events.js";
 import { MISSION_TOOL_NAMES, type MissionTurn } from "./mission.js";
+import { traceIdForTurn, type ModelCallObserver } from "@renderyes/server/observability";
 import { errorDetail, type TurnRecord } from "./records.js";
 import type {
   AgentMessage,
@@ -91,6 +92,13 @@ export interface TurnSettings<Session> {
   reportError: (error: unknown) => void;
   /** Draws the card that asks the person to confirm a tool with `confirm`. */
   confirmCard?: ConfirmCard;
+  /**
+   * Tracing: once per model call (`ModelCallEvent`, operation `chat`). No
+   * prompt, conversation or reply unless `captureModelPrompts`. An observer
+   * that throws is reported to `reportError`; the turn is unaffected.
+   */
+  onModelCall?: ModelCallObserver;
+  captureModelPrompts?: boolean;
   /** The daily spend cap: checked before every model call, charged after. */
   spend?: {
     allowed(): Promise<boolean>;
@@ -299,16 +307,56 @@ export async function runTurn<Session>(
       const callStarted = Date.now();
       let usage = { inputTokens: 0, outputTokens: 0 };
       let modelId: string | undefined;
-      const recordModelCall = (ok: boolean) => {
+      let providerId: string | undefined;
+      const instructions = [
+        settings.instructions,
+        CHANGE_RULE,
+        ...(mission ? [mission.instructions()] : []),
+      ].join("\n\n");
+      const seen = withoutCards(history);
+      const recordModelCall = (ok: boolean, error?: unknown) => {
+        const durationMs = Date.now() - callStarted;
         record.modelCalls.push({
           round,
-          durationMs: Date.now() - callStarted,
+          durationMs,
           ...usage,
           ...(modelId ? { modelId } : {}),
           ok,
         });
         record.inputTokens += usage.inputTokens;
         record.outputTokens += usage.outputTokens;
+        if (!settings.onModelCall) return;
+        const content = settings.captureModelPrompts === true;
+        try {
+          settings.onModelCall({
+            operation: "chat",
+            traceId: traceIdForTurn(runId),
+            sessionId: conversation.id,
+            providerId: providerId ?? "unknown",
+            ...(modelId ? { modelId } : {}),
+            attempt: round,
+            startedAt: callStarted,
+            durationMs,
+            inputTokens: usage.inputTokens,
+            outputTokens: usage.outputTokens,
+            outcome: ok ? "ok" : "error",
+            ...(ok
+              ? {}
+              : { error: stopped() ? "Stopped by the person." : errorDetail(error) }),
+            toolCalls: calls.map(({ name, input }) =>
+              content ? { name, input } : { name },
+            ),
+            ...(content
+              ? {
+                  systemPrompt: instructions,
+                  messages: seen.map(traced),
+                  completion: text,
+                }
+              : {}),
+          });
+        } catch (observerError) {
+          settings.reportError(observerError);
+        }
       };
 
       if (settings.spend && !(await settings.spend.allowed())) {
@@ -322,14 +370,11 @@ export async function runTurn<Session>(
 
       try {
         for await (const part of model.run({
-          instructions: [
-            settings.instructions,
-            CHANGE_RULE,
-            ...(mission ? [mission.instructions()] : []),
-          ].join("\n\n"),
-          messages: withoutCards(history),
+          instructions,
+          messages: seen,
           tools: toolsFor(prepared, mission),
           signal: modelSignal,
+          turnId: runId,
         })) {
           if (part.type === "text") {
             if (!text) send({ type: "TEXT_MESSAGE_START", messageId });
@@ -340,6 +385,7 @@ export async function runTurn<Session>(
           } else if (part.type === "finish") {
             usage = part.usage;
             modelId = part.modelId;
+            providerId = part.providerId;
           }
         }
         // Some runners (the AI SDK's) end the stream quietly when aborted.
@@ -347,7 +393,7 @@ export async function runTurn<Session>(
         recordModelCall(true);
         await charge();
       } catch (error) {
-        recordModelCall(false);
+        recordModelCall(false, error);
         await charge();
         if (stopped()) {
           if (text) {
@@ -602,6 +648,29 @@ export function trimHistory(messages: AgentMessage[], turns: number): AgentMessa
  * at the boundary, so no runner (ours or a host's) is ever handed a value the
  * model was not meant to see.
  */
+/** A message as a trace shows it: who and what, without cards or the host's page. */
+function traced(message: AgentMessage): Record<string, unknown> {
+  switch (message.role) {
+    case "user":
+      return { role: "user", text: message.text };
+    case "assistant":
+      return {
+        role: "assistant",
+        text: message.text,
+        ...(message.toolCalls.length
+          ? { toolCalls: message.toolCalls.map(({ name, input }) => ({ name, input })) }
+          : {}),
+      };
+    case "tool":
+      return {
+        role: "tool",
+        results: message.results.map(({ name, ok, output }) => ({ name, ok, output })),
+      };
+    case "event":
+      return { role: "event", type: message.type, data: message.data };
+  }
+}
+
 function withoutCards(messages: AgentMessage[]): AgentMessage[] {
   return messages.map((message) => {
     if (message.role === "tool") return { ...message, cards: [] };
